@@ -1,0 +1,13 @@
+{
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "viewportWidth": 1280,
+  "viewportHeight": 720,
+  "transitionFrames": 12,
+  "featureTitle": "Nenhum video gerado ainda",
+  "featureSubtitle": "Rode /feature-video (ou npm run smoke) para gerar o manifesto",
+  "changesSummary": [],
+  "acceptanceCriteria": [],
+  "scenes": []
+}

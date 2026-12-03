@@ -1,0 +1,12 @@
+# Dependencias isoladas do estudio /feature-video
+node_modules/
+.venv/
+.pydeps/
+__pycache__/
+.fv-state.json
+
+# Artefatos temporarios e saidas
+tmp/
+out/
+public/assets/clips/
+public/assets/audio/

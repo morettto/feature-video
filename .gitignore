@@ -1,0 +1,9 @@
+node_modules/
+.venv/
+.pydeps/
+__pycache__/
+tmp/
+out/
+.feature-video-studio/
+*.fv-new
+teste-local/

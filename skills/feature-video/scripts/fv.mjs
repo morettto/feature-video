@@ -1,0 +1,832 @@
+#!/usr/bin/env node
+/**
+ * fv.mjs - gerenciador da skill /feature-video (sem dependencias; Node 18+).
+ * Funciona em Windows, Linux e macOS.
+ *
+ *   node fv.mjs doctor [--json]          verifica tudo e diz o proximo passo
+ *                                        (STATUS: READY | NEEDS_SETUP | NEEDS_SYSTEM)
+ *   node fv.mjs setup                    1a execucao / reparo / atualizacao: cria o estudio
+ *                                        .feature-video-studio/ no projeto e instala tudo que falta
+ *   node fv.mjs install-system <python|chromium-deps>
+ *                                        instala um pre-requisito do SISTEMA (peca permissao ao usuario antes)
+ *   node fv.mjs run <tts|record|sync|typecheck|render|studio|smoke|clean> [-- args]
+ *   node fv.mjs demo <pasta>             cria um projeto de exemplo (git + feature) para testar a skill
+ *   node fv.mjs info                     caminhos e estado (JSON)
+ *
+ * Opcoes: --project <pasta> (padrao: raiz git do diretorio atual), --json, --no-subskills
+ *
+ * Variaveis uteis: FV_CHROMIUM_EXECUTABLE, FV_BROWSER_CHANNEL, REMOTION_BROWSER_EXECUTABLE,
+ * FV_SKIP_BROWSER_DOWNLOAD=1, PLAYWRIGHT_BROWSERS_PATH.
+ */
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const IS_WIN = process.platform === "win32";
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const STATE_FILE = ".fv-state.json";
+const STUDIO_DIRNAME = ".feature-video-studio";
+const GITIGNORE_LINES = [".feature-video-studio/tmp/", ".feature-video-studio/out/"];
+const MIN_NODE = 18;
+const SKIP_COPY = new Set(["node_modules", ".venv", ".pydeps", "tmp", "out", "__pycache__", ".remotion"]);
+const EMPTY_MANIFEST = {
+  fps: 30,
+  width: 1920,
+  height: 1080,
+  viewportWidth: 1280,
+  viewportHeight: 720,
+  transitionFrames: 12,
+  featureTitle: "Nenhum video gerado ainda",
+  featureSubtitle: "Rode /feature-video (ou npm run smoke) para gerar o manifesto",
+  changesSummary: [],
+  acceptanceCriteria: [],
+  scenes: [],
+};
+
+/* ------------------------------------------------------------------ */
+/* utilitarios                                                         */
+/* ------------------------------------------------------------------ */
+
+const out = (msg = "") => process.stdout.write(`${msg}\n`);
+const readJson = (p) => {
+  try {
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+};
+const writeJson = (p, data) => fs.writeFileSync(p, `${JSON.stringify(data, null, 2)}\n`);
+const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+const exists = (p) => {
+  try {
+    fs.accessSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const firstLine = (s) => String(s ?? "").trim().split(/\r?\n/)[0] ?? "";
+const quote = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : IS_WIN ? `"${a.replace(/"/g, '\\"')}"` : `'${a.replace(/'/g, "'\\''")}'`);
+
+function sh(cmd, args, opts = {}) {
+  return spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, ...opts });
+}
+
+/** Executa mostrando a saida ao vivo. Comandos .cmd (npm/npx) exigem shell no Windows. */
+function live(cmd, args, opts = {}) {
+  const useShell = opts.shell ?? false;
+  const r = useShell
+    ? spawnSync([cmd, ...args.map(quote)].join(" "), { stdio: "inherit", shell: true, windowsHide: true, ...opts })
+    : spawnSync(cmd, args, { stdio: "inherit", windowsHide: true, ...opts });
+  if (r.error) out(`   ! falhou ao iniciar ${cmd}: ${r.error.message}`);
+  return r.status ?? 1;
+}
+
+function parseArgs(argv) {
+  const opts = { _: [], passthrough: [] };
+  // "run <etapa> ...": tudo depois da etapa vai, NA ORDEM, para o script (o "--" e opcional).
+  if (argv[0] === "run") {
+    const rest = [...argv.slice(2)];
+    const p = rest.indexOf("--project");
+    if (p >= 0) {
+      opts.project = rest[p + 1];
+      rest.splice(p, 2);
+    }
+    opts._ = ["run", argv[1]];
+    opts.passthrough = rest.filter((a, i) => !(a === "--" && i === rest.indexOf("--")));
+    opts.all = opts.passthrough.includes("--all");
+    return opts;
+  }
+  const dash = argv.indexOf("--");
+  const main = dash >= 0 ? argv.slice(0, dash) : argv;
+  if (dash >= 0) opts.passthrough = argv.slice(dash + 1);
+  for (let i = 0; i < main.length; i++) {
+    const a = main[i];
+    if (a === "--project") opts.project = main[++i];
+    else if (a === "--json") opts.json = true;
+    else if (a === "--no-subskills") opts.noSubskills = true;
+    else if (a === "--all") opts.all = true;
+    else if (a.startsWith("--")) opts.passthrough.push(a);
+    else opts._.push(a);
+  }
+  return opts;
+}
+
+/* ------------------------------------------------------------------ */
+/* contexto: skill x copia dentro do estudio                           */
+/* ------------------------------------------------------------------ */
+
+function resolveProjectRoot(explicit) {
+  if (explicit) return path.resolve(explicit);
+  const r = sh("git", ["rev-parse", "--show-toplevel"]);
+  if (r.status === 0 && r.stdout.trim()) return path.resolve(r.stdout.trim());
+  return process.cwd();
+}
+
+function detectContext(opts) {
+  const parentPkg = readJson(path.join(HERE, "..", "package.json"));
+  if (parentPkg?.name === "feature-video-studio") {
+    const studioDir = path.resolve(HERE, "..");
+    const state = readJson(path.join(studioDir, STATE_FILE)) ?? {};
+    const skillDir = state.skillDir && exists(path.join(state.skillDir, "SKILL.md")) ? state.skillDir : null;
+    return { studioDir, projectRoot: path.dirname(studioDir), skillDir, templateDir: skillDir ? path.join(skillDir, "studio") : null };
+  }
+  const skillDir = path.resolve(HERE, "..");
+  const projectRoot = resolveProjectRoot(opts.project);
+  return { studioDir: path.join(projectRoot, STUDIO_DIRNAME), projectRoot, skillDir, templateDir: path.join(skillDir, "studio") };
+}
+
+const statePath = (ctx) => path.join(ctx.studioDir, STATE_FILE);
+const loadState = (ctx) => readJson(statePath(ctx)) ?? {};
+function saveState(ctx, patch) {
+  const next = { ...loadState(ctx), ...patch };
+  writeJson(statePath(ctx), next);
+  return next;
+}
+const templateVersion = (ctx) => (ctx.templateDir ? readJson(path.join(ctx.templateDir, "package.json"))?.version ?? null : null);
+const studioVersion = (ctx) => readJson(path.join(ctx.studioDir, "package.json"))?.version ?? null;
+
+/* ------------------------------------------------------------------ */
+/* deteccoes                                                           */
+/* ------------------------------------------------------------------ */
+
+function nodeMajor() {
+  return Number(process.versions.node.split(".")[0]);
+}
+
+function windowsPythonCandidates() {
+  const found = [];
+  const roots = [path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Python"), "C:\\Program Files", "C:\\Python"];
+  for (const root of roots) {
+    if (!exists(root)) continue;
+    for (const name of fs.readdirSync(root)) {
+      const exe = path.join(root, name, "python.exe");
+      if (/^Python3\d+/i.test(name) && exists(exe)) found.push([exe, []]);
+    }
+  }
+  return found.sort((a, b) => b[0].localeCompare(a[0], undefined, { numeric: true }));
+}
+
+/** Python 3.9+ do sistema (py -3, python3, python, instalacoes do winget ainda fora do PATH). */
+function findSystemPython() {
+  const candidates = IS_WIN
+    ? [["py", ["-3"]], ["python", []], ["python3", []], ...windowsPythonCandidates()]
+    : [["python3", []], ["python", []], ["python3.13", []], ["python3.12", []], ["python3.11", []], ["python3.10", []]];
+  for (const [cmd, pre] of candidates) {
+    const r = sh(cmd, [...pre, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3]); print(sys.executable)"]);
+    const [version, executable] = String(r.stdout ?? "").trim().split(/\r?\n/);
+    if (r.status === 0 && /^\d+\.\d+\.\d+$/.test(version ?? "")) {
+      const [major, minor] = version.split(".").map(Number);
+      if (major === 3 && minor >= 9) return { cmd, args: pre, version, executable: executable?.trim() || cmd };
+    }
+  }
+  return null;
+}
+
+function venvPython(studioDir) {
+  return IS_WIN ? path.join(studioDir, ".venv", "Scripts", "python.exe") : path.join(studioDir, ".venv", "bin", "python");
+}
+
+/** Como rodar o Python que tem o edge-tts: .venv (preferido) ou .pydeps + Python do sistema. */
+function pythonRunner(studioDir) {
+  const vpy = venvPython(studioDir);
+  if (exists(vpy)) return { cmd: vpy, args: [], env: {}, mode: "venv" };
+  const pydeps = path.join(studioDir, ".pydeps");
+  if (exists(pydeps)) {
+    const sys = findSystemPython();
+    if (sys) return { cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: pydeps }, mode: "pydeps" };
+  }
+  return null;
+}
+
+function edgeTtsVersion(runner) {
+  if (!runner) return null;
+  const r = sh(runner.cmd, [...runner.args, "-c", "import edge_tts; print(edge_tts.__version__)"], { env: { ...process.env, ...runner.env } });
+  return r.status === 0 ? firstLine(r.stdout) : null;
+}
+
+/** FFmpeg/FFprobe embutidos no Remotion (@remotion/compositor-*), com fallback para o PATH. */
+function resolveMedia(studioDir) {
+  const base = path.join(studioDir, "node_modules", "@remotion");
+  const ext = IS_WIN ? ".exe" : "";
+  if (exists(base)) {
+    for (const name of fs.readdirSync(base).filter((n) => n.startsWith("compositor-"))) {
+      const ffmpeg = path.join(base, name, `ffmpeg${ext}`);
+      const ffprobe = path.join(base, name, `ffprobe${ext}`);
+      if (exists(ffmpeg) && exists(ffprobe)) return { ffmpeg, ffprobe, source: `Remotion (${name})` };
+    }
+  }
+  const sys = sh("ffprobe", ["-version"]);
+  if (sys.status === 0) return { ffmpeg: "ffmpeg", ffprobe: "ffprobe", source: "PATH do sistema" };
+  return null;
+}
+
+function playwrightCacheDir() {
+  const env = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (env && env !== "0") return env;
+  if (IS_WIN) return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright");
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "ms-playwright");
+}
+
+function findFile(dir, names, depth = 3) {
+  if (depth < 0 || !exists(dir)) return null;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const e of entries) if (e.isFile() && names.includes(e.name)) return path.join(dir, e.name);
+  for (const e of entries) {
+    if (e.isDirectory()) {
+      const hit = findFile(path.join(dir, e.name), names, depth - 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** Chrome Headless Shell baixado pelo Playwright (reaproveitado pelo Remotion se o download dele falhar). */
+function playwrightHeadlessShell() {
+  const cache = playwrightCacheDir();
+  if (!exists(cache)) return null;
+  const dirs = fs
+    .readdirSync(cache)
+    .filter((n) => n.startsWith("chromium_headless_shell-"))
+    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
+  for (const d of dirs) {
+    const hit = findFile(path.join(cache, d), ["chrome-headless-shell", "chrome-headless-shell.exe", "headless_shell", "headless_shell.exe"]);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function remotionBrowser(ctx) {
+  if (process.env.REMOTION_BROWSER_EXECUTABLE) return { ok: exists(process.env.REMOTION_BROWSER_EXECUTABLE), detail: "REMOTION_BROWSER_EXECUTABLE" };
+  const own = findFile(path.join(ctx.studioDir, "node_modules", ".remotion", "chrome-headless-shell"), ["chrome-headless-shell", "chrome-headless-shell.exe", "headless_shell", "headless_shell.exe"], 4);
+  if (own) return { ok: true, detail: "Chrome Headless Shell do Remotion" };
+  const state = loadState(ctx);
+  if (state.remotionBrowser && exists(state.remotionBrowser)) return { ok: true, detail: "reaproveitando o do Playwright" };
+  return { ok: false, detail: "nao baixado" };
+}
+
+function chromiumLaunchTest(ctx) {
+  const script =
+    "const { chromium } = require('playwright');" +
+    "chromium.launch({ headless: true, executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined, channel: process.env.FV_BROWSER_CHANNEL || undefined })" +
+    ".then(async (b) => { console.log(b.version()); await b.close(); })" +
+    ".catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });";
+  const r = sh(process.execPath, ["-e", script], { cwd: ctx.studioDir, timeout: 90_000 });
+  const err = `${r.stderr ?? ""}`;
+  const missingLibs = /missing (dependencies|libraries)|shared libraries|install-deps|Host system is missing/i.test(err);
+  return { ok: r.status === 0, version: firstLine(r.stdout), error: firstLine(err), missingLibs };
+}
+
+function skillsDirAgent(skillDir) {
+  const norm = skillDir.split(path.sep).join("/");
+  const map = [
+    ["/.claude/skills/", "claude-code"],
+    ["/.agents/skills/", "universal"],
+    ["/.cursor/skills/", "cursor"],
+    ["/.codex/skills/", "codex"],
+    ["/.gemini/skills/", "gemini-cli"],
+    ["/.windsurf/skills/", "windsurf"],
+  ];
+  for (const [frag, agent] of map) if (norm.includes(frag)) return { agent, dir: path.dirname(skillDir) };
+  return null;
+}
+
+function subskillsInstalled(skillDir) {
+  const info = skillsDirAgent(skillDir);
+  const dirs = [path.dirname(skillDir)];
+  if (info) dirs.push(info.dir);
+  const has = (re) => dirs.some((d) => exists(d) && fs.readdirSync(d).some((n) => re.test(n) && exists(path.join(d, n, "SKILL.md"))));
+  return { remotion: has(/^remotion-best-practices$/), remocn: has(/^remocn$/) };
+}
+
+/* ------------------------------------------------------------------ */
+/* doctor                                                              */
+/* ------------------------------------------------------------------ */
+
+function collectChecks(ctx, { quick = false } = {}) {
+  const checks = [];
+  const add = (key, ok, label, detail, level = ok ? "ok" : "setup", fix = "") => checks.push({ key, ok, label, detail, level, fix });
+  const state = loadState(ctx);
+  const tVer = templateVersion(ctx);
+  const sVer = studioVersion(ctx);
+  const nm = nodeMajor();
+
+  add("node", nm >= MIN_NODE, "Node.js", process.version, nm >= MIN_NODE ? "ok" : "system", "instale o Node.js 20+ (https://nodejs.org)");
+  if (!exists(ctx.studioDir) || !sVer) {
+    add("studio", false, "Estudio do projeto", `primeira execucao: ${ctx.studioDir} ainda nao existe`);
+  } else if (tVer && sVer !== tVer) {
+    add("studio", false, "Estudio do projeto", `v${sVer} instalada, skill traz v${tVer} (atualizar)`);
+  } else {
+    add("studio", true, "Estudio do projeto", `v${sVer}`);
+  }
+  const hasModules = exists(path.join(ctx.studioDir, "node_modules", "remotion", "package.json")) && exists(path.join(ctx.studioDir, "node_modules", "playwright", "package.json"));
+  add("npm", hasModules, "Dependencias npm", hasModules ? "instaladas" : "faltando");
+  const media = hasModules ? resolveMedia(ctx.studioDir) : null;
+  add("ffmpeg", !!media, "FFmpeg/FFprobe", media ? media.source : "faltando (vem com as dependencias npm)");
+  const sysPy = findSystemPython();
+  const runner = pythonRunner(ctx.studioDir);
+  const edge = edgeTtsVersion(runner);
+  if (edge) {
+    add("python", true, "Python + edge-tts", `edge-tts ${edge} (${runner.mode})`);
+  } else if (!sysPy) {
+    add("python", false, "Python 3.9+", "nao encontrado", "system", "node <FV> install-system python");
+  } else {
+    add("python", false, "Python + edge-tts", `Python ${sysPy.version} ok, edge-tts ainda nao instalado`);
+  }
+  if (hasModules && !quick) {
+    const t = chromiumLaunchTest(ctx);
+    if (t.ok) add("chromium", true, "Chromium (Playwright)", t.version);
+    else if (t.missingLibs && process.platform === "linux") add("chromium", false, "Chromium (Playwright)", "faltam bibliotecas do Linux", "system", "node <FV> install-system chromium-deps");
+    else add("chromium", false, "Chromium (Playwright)", t.error || "nao instalado");
+    const rb = remotionBrowser(ctx);
+    add("remotion-browser", rb.ok, "Navegador do Remotion", rb.detail);
+  } else if (!hasModules) {
+    add("chromium", false, "Chromium (Playwright)", "depois das dependencias npm");
+  }
+  const subs = subskillsInstalled(ctx.skillDir ?? HERE);
+  add("subskills", subs.remotion && subs.remocn, "Sub-skills Remotion/remocn", `${subs.remotion ? "remotion ok" : "remotion faltando"}, ${subs.remocn ? "remocn ok" : "remocn faltando"}`, subs.remotion && subs.remocn ? "ok" : "optional", "node <FV> setup (instala junto) ou npx skills add remotion-dev/skills / Remocn/remocn");
+  const gi = path.join(ctx.projectRoot, ".gitignore");
+  if (exists(gi)) {
+    const lines = fs.readFileSync(gi, "utf8").split(/\r?\n/);
+    const okGi = GITIGNORE_LINES.every((l) => lines.includes(l));
+    add("gitignore", okGi, ".gitignore do projeto", okGi ? "ok" : "faltam as linhas do estudio", okGi ? "ok" : "setup");
+  }
+  const smokeOk = !!state.smokePassedAt;
+  add("smoke", smokeOk, "Teste de fumaca", smokeOk ? `passou em ${state.smokePassedAt}` : "ainda nao rodou neste projeto", smokeOk ? "ok" : "optional", "node .feature-video-studio/scripts/fv.mjs run smoke");
+  return checks;
+}
+
+function summarize(checks) {
+  if (checks.some((c) => !c.ok && c.level === "system")) return "NEEDS_SYSTEM";
+  if (checks.some((c) => !c.ok && c.level === "setup")) return "NEEDS_SETUP";
+  return "READY";
+}
+
+function fvRef(ctx) {
+  return path.relative(process.cwd(), path.join(ctx.skillDir ?? path.resolve(HERE, ".."), "scripts", "fv.mjs")) || "fv.mjs";
+}
+
+function printDoctor(ctx, checks, status) {
+  const fv = fvRef(ctx);
+  out("");
+  out("/feature-video :: diagnostico");
+  out(`  projeto : ${ctx.projectRoot}`);
+  out(`  estudio : ${ctx.studioDir}`);
+  out("");
+  for (const c of checks) {
+    const tag = c.ok ? "ok" : c.level === "optional" ? "--" : "!!";
+    out(`  [${tag}] ${c.label.padEnd(28)} ${c.detail}`);
+    if (!c.ok && c.fix) out(`        -> ${c.fix.replace("<FV>", fv)}`);
+  }
+  out("");
+  const sys = checks.filter((c) => !c.ok && c.level === "system").map((c) => c.key);
+  const next =
+    status === "READY"
+      ? checks.find((c) => c.key === "smoke" && !c.ok)
+        ? "node .feature-video-studio/scripts/fv.mjs run smoke   (recomendado na 1a vez)"
+        : "tudo pronto: siga o protocolo da skill"
+      : status === "NEEDS_SYSTEM"
+        ? `pedir permissao ao usuario e rodar: node ${fv} install-system ${sys.includes("python") ? "python" : "chromium-deps"}`
+        : `node ${fv} setup`;
+  out(`STATUS: ${status}`);
+  out(`NEXT: ${next}`);
+}
+
+function doctor(ctx, opts) {
+  const checks = collectChecks(ctx);
+  const status = summarize(checks);
+  if (opts.json) out(JSON.stringify({ status, projectRoot: ctx.projectRoot, studioDir: ctx.studioDir, checks }, null, 2));
+  else printDoctor(ctx, checks, status);
+  return status === "READY" ? 0 : status === "NEEDS_SETUP" ? 2 : 3;
+}
+
+/* ------------------------------------------------------------------ */
+/* setup                                                               */
+/* ------------------------------------------------------------------ */
+
+function listTemplateFiles(dir, base = dir) {
+  const files = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_COPY.has(e.name)) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) files.push(...listTemplateFiles(full, base));
+    else if (e.isFile()) files.push(path.relative(base, full));
+  }
+  return files;
+}
+
+/** Copia/atualiza o template sem destruir personalizacoes: arquivo editado pelo usuario ganha um <arquivo>.fv-new. */
+function syncTemplate(ctx) {
+  const state = loadState(ctx);
+  const prev = state.files ?? {};
+  const next = {};
+  const conflicts = [];
+  let written = 0;
+  const entries = listTemplateFiles(ctx.templateDir).map((rel) => ({
+    src: path.join(ctx.templateDir, rel),
+    rel: rel === "gitignore.template" ? ".gitignore" : rel,
+  }));
+  entries.push({ src: path.join(ctx.skillDir, "scripts", "fv.mjs"), rel: path.join("scripts", "fv.mjs") });
+  entries.push({ src: path.join(ctx.skillDir, "scripts", "demo_project.mjs"), rel: path.join("scripts", "demo_project.mjs") });
+  for (const { src, rel } of entries) {
+    if (!exists(src)) continue;
+    const key = rel.split(path.sep).join("/");
+    const content = fs.readFileSync(src);
+    const hash = sha(content);
+    const dest = path.join(ctx.studioDir, rel);
+    next[key] = hash;
+    if (exists(dest)) {
+      const current = sha(fs.readFileSync(dest));
+      if (current === hash) continue;
+      if (key === "src/manifest.json") {
+        next[key] = prev[key] ?? hash; // gerado pelo sync: nunca sobrescrever
+        continue;
+      }
+      if (prev[key] && current !== prev[key]) {
+        fs.writeFileSync(`${dest}.fv-new`, content); // usuario editou: preserva e entrega a versao nova ao lado
+        conflicts.push(key);
+        next[key] = prev[key];
+        continue;
+      }
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content);
+    written++;
+  }
+  for (const d of ["public/assets/clips", "public/assets/audio", "tmp/raw", "tmp/clips", "tmp/audio", "out"]) {
+    fs.mkdirSync(path.join(ctx.studioDir, d), { recursive: true });
+  }
+  return { files: next, written, conflicts };
+}
+
+function ensureGitignore(ctx) {
+  const gi = path.join(ctx.projectRoot, ".gitignore");
+  if (!exists(gi)) return false;
+  const current = fs.readFileSync(gi, "utf8");
+  const missing = GITIGNORE_LINES.filter((l) => !current.split(/\r?\n/).includes(l));
+  if (!missing.length) return false;
+  fs.appendFileSync(gi, `${current.endsWith("\n") || current === "" ? "" : "\n"}\n# /feature-video\n${missing.join("\n")}\n`);
+  return true;
+}
+
+function npmInstall(ctx, state) {
+  const lock = path.join(ctx.studioDir, "package-lock.json");
+  const lockHash = exists(lock) ? sha(fs.readFileSync(lock)) : null;
+  const hasModules = exists(path.join(ctx.studioDir, "node_modules", "remotion", "package.json"));
+  if (hasModules && state.lockHash && state.lockHash === lockHash) {
+    out("   dependencias npm ja instaladas");
+    return { ok: true, lockHash };
+  }
+  const args = [lockHash ? "ci" : "install", "--no-audit", "--no-fund", "--loglevel=error"];
+  const code = live("npm", args, { cwd: ctx.studioDir, shell: true });
+  return { ok: code === 0, lockHash };
+}
+
+function ensureEdgeTts(ctx) {
+  const studio = ctx.studioDir;
+  const sys = findSystemPython();
+  if (!sys) return { ok: false, system: "python", detail: "Python 3.9+ nao encontrado" };
+  const vpy = venvPython(studio);
+  const venvDir = path.join(studio, ".venv");
+  if (!exists(vpy)) {
+    if (exists(venvDir)) fs.rmSync(venvDir, { recursive: true, force: true }); // venv quebrado de tentativa anterior
+    out(`   criando .venv com Python ${sys.version}`);
+    const r = sh(sys.cmd, [...sys.args, "-m", "venv", venvDir]);
+    if (r.status !== 0) {
+      out(`   ! venv indisponivel (${firstLine(r.stderr || r.stdout)}); tentando alternativa`);
+      if (exists(venvDir)) fs.rmSync(venvDir, { recursive: true, force: true });
+    }
+  }
+  if (exists(vpy)) {
+    const code = live(vpy, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "pip", "edge-tts"]);
+    if (code === 0 && edgeTtsVersion({ cmd: vpy, args: [], env: {} })) return { ok: true, mode: "venv" };
+  }
+  // Alternativa 1: pip do sistema instalando numa pasta local (sem venv)
+  const pydeps = path.join(studio, ".pydeps");
+  const pipCode = live(sys.cmd, [...sys.args, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "--target", pydeps, "edge-tts"]);
+  if (pipCode === 0 && edgeTtsVersion({ cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: pydeps } })) return { ok: true, mode: "pydeps" };
+  // Alternativa 2: uv (se existir)
+  if (sh("uv", ["--version"]).status === 0) {
+    live("uv", ["venv", venvDir, "--python", sys.executable], { cwd: studio });
+    live("uv", ["pip", "install", "--python", vpy, "edge-tts"], { cwd: studio });
+    if (edgeTtsVersion({ cmd: vpy, args: [], env: {} })) return { ok: true, mode: "venv (uv)" };
+  }
+  return {
+    ok: false,
+    system: "python",
+    detail: process.platform === "linux" ? "faltam python3-venv/python3-pip no sistema" : "nao foi possivel criar o ambiente Python",
+  };
+}
+
+function ensureChromium(ctx) {
+  if (process.env.FV_CHROMIUM_EXECUTABLE || process.env.FV_SKIP_BROWSER_DOWNLOAD === "1") {
+    out("   usando navegador definido por variavel de ambiente (download pulado)");
+  } else {
+    const cli = path.join(ctx.studioDir, "node_modules", "playwright", "cli.js");
+    const code = live(process.execPath, [cli, "install", "--only-shell", "chromium"], { cwd: ctx.studioDir });
+    if (code !== 0) out("   ! download do Chromium falhou (veja a mensagem acima)");
+  }
+  const t = chromiumLaunchTest(ctx);
+  if (t.ok) return { ok: true, detail: t.version };
+  if (t.missingLibs && process.platform === "linux") return { ok: false, system: "chromium-deps", detail: t.error };
+  return { ok: false, detail: t.error };
+}
+
+function ensureRemotionBrowser(ctx) {
+  if (process.env.REMOTION_BROWSER_EXECUTABLE) return { ok: true, path: null };
+  const cli = path.join(ctx.studioDir, "node_modules", "@remotion", "cli", "remotion-cli.js");
+  const code = live(process.execPath, [cli, "browser", "ensure"], { cwd: ctx.studioDir });
+  if (code === 0 && remotionBrowser(ctx).ok) return { ok: true, path: null };
+  const fallback = playwrightHeadlessShell();
+  if (fallback) {
+    out(`   download do Remotion indisponivel: usando o Chrome Headless Shell do Playwright (${fallback})`);
+    return { ok: true, path: fallback };
+  }
+  return { ok: false, path: null };
+}
+
+function installSubskills(ctx) {
+  const subs = subskillsInstalled(ctx.skillDir);
+  if (subs.remotion && subs.remocn) {
+    out("   sub-skills ja instaladas");
+    return true;
+  }
+  const info = skillsDirAgent(ctx.skillDir);
+  if (!info) {
+    out("   (pulado: nao reconheci a pasta de skills do agente; instale com npx skills add remotion-dev/skills e Remocn/remocn)");
+    return false;
+  }
+  const [maj, min] = process.versions.node.split(".").map(Number);
+  if (maj < 22 || (maj === 22 && min < 20)) {
+    out("   (pulado: o instalador de skills exige Node 22.20+)");
+    return false;
+  }
+  const global = !path.resolve(info.dir).startsWith(path.resolve(ctx.projectRoot));
+  let ok = true;
+  for (const [repo, have] of [["remotion-dev/skills", subs.remotion], ["Remocn/remocn", subs.remocn]]) {
+    if (have) continue;
+    const args = ["--yes", "skills", "add", repo, "--skill", "*", "-a", info.agent, "-y", "--copy"];
+    if (global) args.push("-g");
+    const code = live("npx", args, { cwd: ctx.projectRoot, shell: true });
+    if (code !== 0) {
+      ok = false;
+      out(`   ! nao consegui instalar ${repo} (opcional; siga sem ele)`);
+    }
+  }
+  return ok;
+}
+
+function setup(ctx, opts) {
+  if (!ctx.templateDir || !exists(ctx.templateDir)) {
+    out("Template do estudio nao encontrado: rode o setup pelo fv.mjs da skill (pasta da skill/scripts/fv.mjs).");
+    return 1;
+  }
+  if (nodeMajor() < MIN_NODE) {
+    out(`Node.js ${process.version} e antigo demais: instale o Node 20+ (https://nodejs.org) e rode de novo.`);
+    return 3;
+  }
+  const firstRun = !exists(path.join(ctx.studioDir, "package.json"));
+  out(firstRun ? "\n/feature-video :: PRIMEIRA EXECUCAO neste projeto - preparando tudo (alguns minutos na 1a vez)" : "\n/feature-video :: verificando e atualizando o estudio");
+  out(`  projeto: ${ctx.projectRoot}`);
+  const steps = [];
+  const step = (n, title) => out(`\n[${n}/7] ${title}`);
+
+  step(1, "Estudio .feature-video-studio/");
+  fs.mkdirSync(ctx.studioDir, { recursive: true });
+  const synced = syncTemplate(ctx);
+  saveState(ctx, { skillDir: ctx.skillDir, files: synced.files });
+  out(`   ${synced.written} arquivo(s) copiado(s)/atualizado(s)`);
+  if (synced.conflicts.length) out(`   ! arquivos que voce personalizou foram mantidos; versao nova ao lado (.fv-new): ${synced.conflicts.join(", ")}`);
+  if (!exists(path.join(ctx.studioDir, "src", "manifest.json"))) writeJson(path.join(ctx.studioDir, "src", "manifest.json"), EMPTY_MANIFEST);
+  if (ensureGitignore(ctx)) out("   .gitignore do projeto atualizado");
+
+  step(2, "Dependencias npm (Remotion, Playwright, TypeScript)");
+  const npmRes = npmInstall(ctx, loadState(ctx));
+  steps.push(["npm", npmRes.ok]);
+  if (!npmRes.ok) {
+    out("\n!! npm falhou. Verifique a internet/proxy do npm e rode o setup de novo.");
+    return 1;
+  }
+  saveState(ctx, { lockHash: npmRes.lockHash });
+
+  step(3, "FFmpeg/FFprobe");
+  const media = resolveMedia(ctx.studioDir);
+  out(media ? `   ${media.source}` : "   ! nao encontrado");
+  steps.push(["ffmpeg", !!media]);
+
+  step(4, "Python + edge-tts (voz gratuita)");
+  const py = ensureEdgeTts(ctx);
+  out(py.ok ? `   edge-tts pronto (${py.mode})` : `   !! ${py.detail}`);
+  steps.push(["python", py.ok, py.system]);
+
+  step(5, "Chromium do Playwright (gravacao)");
+  const chromium = ensureChromium(ctx);
+  out(chromium.ok ? `   ok (${chromium.detail})` : `   !! ${chromium.detail}`);
+  steps.push(["chromium", chromium.ok, chromium.system]);
+
+  step(6, "Navegador do Remotion (render)");
+  const rb = ensureRemotionBrowser(ctx);
+  if (rb.path) saveState(ctx, { remotionBrowser: rb.path });
+  out(rb.ok ? "   ok" : "   !! nao foi possivel obter um navegador para o render");
+  steps.push(["remotion", rb.ok]);
+
+  step(7, "Sub-skills remotion-dev/skills e Remocn/remocn");
+  if (opts.noSubskills) out("   (pulado: --no-subskills)");
+  else installSubskills(ctx);
+
+  const tVer = templateVersion(ctx);
+  saveState(ctx, {
+    studioVersion: tVer,
+    setupCompletedAt: new Date().toISOString(),
+    platform: `${process.platform}-${process.arch}`,
+    node: process.version,
+  });
+  const checks = collectChecks(ctx);
+  const status = summarize(checks);
+  printDoctor(ctx, checks, status);
+  return status === "READY" ? 0 : status === "NEEDS_SETUP" ? 2 : 3;
+}
+
+/* ------------------------------------------------------------------ */
+/* install-system                                                      */
+/* ------------------------------------------------------------------ */
+
+function linuxPkgManager() {
+  for (const pm of ["apt-get", "dnf", "yum", "pacman", "zypper", "apk"]) if (sh("sh", ["-c", `command -v ${pm}`]).status === 0) return pm;
+  return null;
+}
+
+function installSystem(ctx, what) {
+  let cmd = null;
+  if (what === "python") {
+    if (IS_WIN) cmd = "winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements";
+    else if (process.platform === "darwin") cmd = "brew install python@3.12";
+    else {
+      const pm = linuxPkgManager();
+      cmd =
+        pm === "apt-get"
+          ? "sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-pip"
+          : pm === "dnf" || pm === "yum"
+            ? `sudo ${pm} install -y python3 python3-pip`
+            : pm === "pacman"
+              ? "sudo pacman -S --noconfirm python python-pip"
+              : pm === "zypper"
+                ? "sudo zypper install -y python3 python3-pip"
+                : pm === "apk"
+                  ? "sudo apk add python3 py3-pip"
+                  : null;
+    }
+  } else if (what === "chromium-deps") {
+    if (process.platform !== "linux") {
+      out("chromium-deps so e necessario no Linux.");
+      return 0;
+    }
+    const cli = path.join(ctx.studioDir, "node_modules", "playwright", "cli.js");
+    cmd = `${quote(process.execPath)} ${quote(cli)} install-deps chromium`;
+  } else {
+    out("Uso: node fv.mjs install-system <python|chromium-deps>");
+    return 1;
+  }
+  if (!cmd) {
+    out("Nao reconheci o gerenciador de pacotes. Instale o Python 3.9+ (com venv e pip) manualmente.");
+    return 1;
+  }
+  out(`Executando: ${cmd}`);
+  if (!IS_WIN && /\bsudo\b/.test(cmd) && process.getuid?.() !== 0 && !process.stdin.isTTY) {
+    out("(este comando usa sudo e pode pedir senha: se o agente nao tiver terminal interativo, peca ao usuario para roda-lo)");
+  }
+  const code = live(cmd, [], { shell: true, cwd: ctx.projectRoot });
+  out(code === 0 ? "\nInstalado. Agora rode o setup de novo." : `\nO comando terminou com codigo ${code}.`);
+  return code;
+}
+
+/* ------------------------------------------------------------------ */
+/* run                                                                 */
+/* ------------------------------------------------------------------ */
+
+function mediaEnv(ctx) {
+  const media = resolveMedia(ctx.studioDir);
+  return media ? { FV_FFMPEG: media.ffmpeg, FV_FFPROBE: media.ffprobe } : {};
+}
+
+function runTts(ctx, extra) {
+  const runner = pythonRunner(ctx.studioDir);
+  if (!runner || !edgeTtsVersion(runner)) {
+    out("[tts] edge-tts nao esta pronto neste projeto. Rode o setup (node <skill>/scripts/fv.mjs setup).");
+    return 2;
+  }
+  const code = live(runner.cmd, [...runner.args, path.join(ctx.studioDir, "scripts", "generate_tts.py"), ...extra], {
+    cwd: ctx.studioDir,
+    env: { ...process.env, ...runner.env, ...mediaEnv(ctx), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+  });
+  if (code === 0) {
+    const audioDir = path.join(ctx.studioDir, "tmp", "audio");
+    const results = exists(audioDir) ? fs.readdirSync(audioDir).filter((n) => n.endsWith(".json")).map((n) => readJson(path.join(audioDir, n))) : [];
+    if (results.length && results.every((r) => r?.wordsSource === "edge-tts")) saveState(ctx, { edgeTtsVerifiedAt: new Date().toISOString() });
+  }
+  return code;
+}
+
+function clean(ctx, all) {
+  const studio = ctx.studioDir;
+  for (const d of ["tmp/raw", "tmp/audio", "tmp/clips", "out", "public/assets/clips", "public/assets/audio"]) {
+    const dir = path.join(studio, d);
+    if (exists(dir)) for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+  }
+  if (all && exists(path.join(studio, "tmp"))) {
+    for (const n of fs.readdirSync(path.join(studio, "tmp"))) {
+      if (!["raw", "audio", "clips"].includes(n)) fs.rmSync(path.join(studio, "tmp", n), { recursive: true, force: true });
+    }
+  }
+  writeJson(path.join(studio, "src", "manifest.json"), EMPTY_MANIFEST);
+  out(`[clean] midias geradas removidas${all ? " (inclusive storyboard e script de gravacao)" : ""}; manifesto zerado.`);
+  return 0;
+}
+
+const RUN_STEPS = ["tts", "record", "sync", "typecheck", "render", "studio", "smoke", "clean"];
+
+function run(ctx, stepName, extra, opts) {
+  if (!RUN_STEPS.includes(stepName)) {
+    out(`Etapa desconhecida "${stepName}". Use: ${RUN_STEPS.join(" | ")}`);
+    return 1;
+  }
+  if (!exists(path.join(ctx.studioDir, "node_modules", "remotion"))) {
+    out("O estudio ainda nao foi preparado neste projeto. Rode: node <pasta-da-skill>/scripts/fv.mjs setup");
+    return 2;
+  }
+  if (stepName === "tts") return runTts(ctx, extra);
+  if (stepName === "clean") return clean(ctx, opts.all || extra.includes("--all"));
+  if (stepName === "record" && !exists(path.join(ctx.studioDir, "tmp", "record_feature.ts"))) {
+    out("Falta tmp/record_feature.ts (escreva o roteiro de gravacao conforme o SKILL.md).");
+    return 1;
+  }
+  const env = { ...process.env, ...mediaEnv(ctx) };
+  const code = live("npm", ["run", stepName, ...(extra.length ? ["--", ...extra] : [])], { cwd: ctx.studioDir, shell: true, env });
+  if (stepName === "smoke" && code === 0 && !extra.includes("--reuse-audio")) {
+    const now = new Date().toISOString();
+    saveState(ctx, { smokePassedAt: now, edgeTtsVerifiedAt: now });
+  }
+  if (stepName === "render" && code === 0) {
+    const mp4 = path.join(ctx.studioDir, "out", "feature-demo.mp4");
+    if (exists(mp4)) out(`\n[render] Video pronto: ${mp4} (${(fs.statSync(mp4).size / 1024 / 1024).toFixed(1)} MB)`);
+  }
+  return code;
+}
+
+/* ------------------------------------------------------------------ */
+/* main                                                                */
+/* ------------------------------------------------------------------ */
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const [cmd, ...rest] = opts._;
+  const ctx = detectContext(opts);
+  switch (cmd) {
+    case "doctor":
+    case "check":
+      return doctor(ctx, opts);
+    case "setup":
+    case "install":
+    case "update":
+      return setup(ctx, opts);
+    case "install-system":
+      return installSystem(ctx, rest[0]);
+    case "run":
+      return run(ctx, rest[0], [...rest.slice(1), ...opts.passthrough], opts);
+    case "demo": {
+      const demo = path.join(HERE, "demo_project.mjs");
+      if (!exists(demo)) {
+        out("demo_project.mjs nao encontrado.");
+        return 1;
+      }
+      const mod = await import(pathToFileURL(demo).href);
+      return mod.createDemoProject(rest[0] ?? "feature-video-demo");
+    }
+    case "info": {
+      const state = loadState(ctx);
+      out(JSON.stringify({ ...ctx, templateVersion: templateVersion(ctx), studioVersion: studioVersion(ctx), state: { ...state, files: undefined } }, null, 2));
+      return 0;
+    }
+    default:
+      out("Uso: node fv.mjs <doctor|setup|install-system|run|demo|info> [--project <pasta>]");
+      out("Ex.: node fv.mjs doctor   |   node fv.mjs setup   |   node fv.mjs run tts");
+      return cmd ? 1 : 0;
+  }
+}
+
+main().then(
+  (code) => process.exit(code ?? 0),
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  },
+);

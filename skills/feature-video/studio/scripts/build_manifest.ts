@@ -1,0 +1,306 @@
+/**
+ * build_manifest.ts - confluencia roteiro + voz + gravacoes -> src/manifest.json (AUDIO-DRIVEN).
+ *
+ *  1. Le tmp/storyboard.json e tmp/audio/<id>.json.
+ *  2. Cenas "demo": converte tmp/raw/<id>.webm (VFR) -> public/assets/clips/<id>.mp4 (CFR 30fps),
+ *     mede a duracao real com ffprobe e le a telemetria.
+ *  3. Copia tmp/audio/<id>.mp3 -> public/assets/audio/<id>.mp3.
+ *  4. Calcula duracoes a partir do AUDIO REAL: frames = ceil((audio + 0.45) * 30),
+ *     playbackRate = clamp(video / (audio + 0.45), 0.75, 2.2) e telemetria / playbackRate.
+ *  5. Escreve src/manifest.json (+ out/feature-demo.srt com as legendas).
+ *
+ * Uso: node scripts/fv.mjs run sync [--allow-uncovered] [--reencode]
+ */
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { serializeSrt, type Caption } from "@remotion/captions";
+import { mediaBinary } from "./media";
+import {
+  chunkWords,
+  PROOF_ACTIONS,
+  type AudioSceneResult,
+  type ManifestScene,
+  type RenderManifest,
+  type SceneRecordingMeta,
+  type Storyboard,
+  type TelemetryEvent,
+  type UrlMark,
+} from "../src/types";
+
+const STUDIO_ROOT = path.resolve(__dirname, "..");
+const TMP_DIR = path.join(STUDIO_ROOT, "tmp");
+const RAW_DIR = path.join(TMP_DIR, "raw");
+const AUDIO_TMP_DIR = path.join(TMP_DIR, "audio");
+const CONVERT_CACHE_DIR = path.join(TMP_DIR, "clips");
+const CLIPS_DIR = path.join(STUDIO_ROOT, "public", "assets", "clips");
+const AUDIO_PUBLIC_DIR = path.join(STUDIO_ROOT, "public", "assets", "audio");
+const MANIFEST_PATH = path.join(STUDIO_ROOT, "src", "manifest.json");
+const SRT_PATH = path.join(STUDIO_ROOT, "out", "feature-demo.srt");
+
+const FPS = 30;
+const BREATHING_SEC = 0.45;
+const TRANSITION_FRAMES = 12;
+const MIN_RATE = 0.75;
+const MAX_RATE = 2.2;
+/** Mantem um respiro antes do instante em que a pagina ficou pronta. */
+const TRIM_LEAD_SEC = 0.15;
+
+const args = new Set(process.argv.slice(2));
+const ALLOW_UNCOVERED = args.has("--allow-uncovered");
+const FORCE_REENCODE = args.has("--reencode");
+
+const warnings: string[] = [];
+const warn = (msg: string) => {
+  warnings.push(msg);
+  console.warn(`[sync] AVISO: ${msg}`);
+};
+const fail = (msg: string): never => {
+  console.error(`[sync] ERRO: ${msg}`);
+  process.exit(1);
+};
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+const rel = (p: string) => path.relative(STUDIO_ROOT, p).split(path.sep).join("/");
+
+function readJson<T>(file: string, what: string): T {
+  if (!fs.existsSync(file)) fail(`${what} nao encontrado: ${rel(file)}`);
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+  } catch (err) {
+    return fail(`${what} invalido (${rel(file)}): ${(err as Error).message}`);
+  }
+}
+
+function run(cmd: string, cmdArgs: string[]): string {
+  const res = spawnSync(cmd, cmdArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (res.error) fail(`nao consegui executar "${cmd}" (${res.error.message}). Rode o setup da skill (o FFmpeg vem com as dependencias npm).`);
+  if (res.status !== 0) {
+    const tail = (res.stderr || "").trim().split(/\r?\n/).slice(-12).join("\n");
+    fail(`"${cmd} ${cmdArgs.join(" ")}" falhou (codigo ${res.status}):\n${tail}`);
+  }
+  return res.stdout;
+}
+
+function ffprobeDuration(file: string): number {
+  const out = run(mediaBinary("ffprobe"), ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", file]);
+  const value = Number.parseFloat(out.trim());
+  if (!Number.isFinite(value) || value <= 0) fail(`duracao invalida medida pelo ffprobe em ${rel(file)}: "${out.trim()}"`);
+  return value;
+}
+
+function ffprobeFrameRates(file: string): { r: string; avg: string } {
+  const out = run(mediaBinary("ffprobe"), [
+    "-v", "error", "-select_streams", "v:0",
+    "-show_entries", "stream=r_frame_rate,avg_frame_rate",
+    "-of", "default=noprint_wrappers=1", file,
+  ]);
+  const r = /r_frame_rate=(\S+)/.exec(out)?.[1] ?? "?";
+  const avg = /avg_frame_rate=(\S+)/.exec(out)?.[1] ?? "?";
+  return { r, avg };
+}
+
+/** WebM do Playwright (VFR) -> MP4 H.264 CFR 30fps, sem audio. Usa cache se nada mudou. */
+function convertToCfr(sceneId: string, webm: string, mp4: string, trimSec: number): void {
+  const cacheFile = path.join(CONVERT_CACHE_DIR, `${sceneId}.convert.json`);
+  const signature = JSON.stringify({ trimSec, size: fs.statSync(webm).size, mtime: fs.statSync(webm).mtimeMs });
+  if (!FORCE_REENCODE && fs.existsSync(mp4) && fs.existsSync(cacheFile) && fs.readFileSync(cacheFile, "utf8") === signature) {
+    console.log(`[sync] ${sceneId}: clipe CFR em cache`);
+    return;
+  }
+  const ffArgs = ["-y", "-hide_banner", "-loglevel", "error", "-i", webm];
+  if (trimSec > 0) ffArgs.push("-ss", trimSec.toFixed(3));
+  ffArgs.push("-r", "30", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", mp4);
+  run(mediaBinary("ffmpeg"), ffArgs);
+  fs.mkdirSync(CONVERT_CACHE_DIR, { recursive: true });
+  fs.writeFileSync(cacheFile, signature);
+}
+
+function validateStoryboard(sb: Storyboard): void {
+  const required: (keyof Storyboard)[] = ["featureTitle", "featureSubtitle", "appUrl", "voice", "changesSummary", "acceptanceCriteria", "scenes"];
+  for (const key of required) if (sb[key] === undefined) fail(`storyboard sem o campo "${key}"`);
+  if (!Array.isArray(sb.scenes) || sb.scenes.length === 0) fail("storyboard sem cenas");
+  const ids = new Set<string>();
+  for (const s of sb.scenes) {
+    if (ids.has(s.id)) fail(`id de cena duplicado: ${s.id}`);
+    ids.add(s.id);
+    if (!["intro", "demo", "outro"].includes(s.type)) fail(`cena ${s.id}: type invalido "${s.type}"`);
+  }
+  const criteria = new Set(sb.acceptanceCriteria.map((c) => c.id));
+  for (const s of sb.scenes) {
+    if (s.criterionId && !criteria.has(s.criterionId)) fail(`cena ${s.id}: criterionId "${s.criterionId}" nao existe em acceptanceCriteria`);
+    if (s.type === "demo" && !s.criterionId) warn(`cena demo ${s.id} sem criterionId (nao marca nenhum item do checklist)`);
+  }
+  const uncovered = sb.acceptanceCriteria.filter((c) => !sb.scenes.some((s) => s.type === "demo" && s.criterionId === c.id));
+  if (uncovered.length > 0) {
+    const list = uncovered.map((c) => `${c.id} (${c.label})`).join("; ");
+    if (ALLOW_UNCOVERED) warn(`criterios SEM cena demo: ${list}`);
+    else fail(`criterios de aceite sem cena demo que os comprove: ${list}. Grave-os ou use --allow-uncovered.`);
+  }
+  if (sb.scenes[0].type !== "intro") warn("a primeira cena nao e 'intro'");
+  if (sb.scenes[sb.scenes.length - 1].type !== "outro") warn("a ultima cena nao e 'outro'");
+}
+
+function adjustTelemetry(events: TelemetryEvent[], trimSec: number, rate: number, maxSec: number): TelemetryEvent[] {
+  return events
+    .map((e) => ({ ...e, timeSec: round3(Math.min(maxSec, Math.max(0, (e.timeSec - trimSec) / rate))) }))
+    .sort((a, b) => a.timeSec - b.timeSec);
+}
+
+function adjustUrlTimeline(marks: UrlMark[], trimSec: number, rate: number): UrlMark[] {
+  const real = marks.filter((m) => m.url && m.url !== "about:blank");
+  const adjusted = real.map((m) => ({ url: m.url, timeSec: round3(Math.max(0, (m.timeSec - trimSec) / rate)) }));
+  if (adjusted.length > 0) adjusted[0] = { ...adjusted[0], timeSec: 0 };
+  return adjusted;
+}
+
+function cleanStale(dir: string, keep: Set<string>): void {
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir)) {
+    if (!keep.has(name)) fs.rmSync(path.join(dir, name), { force: true });
+  }
+}
+
+function main(): void {
+  const storyboard = readJson<Storyboard>(path.join(TMP_DIR, "storyboard.json"), "storyboard");
+  validateStoryboard(storyboard);
+  fs.mkdirSync(CLIPS_DIR, { recursive: true });
+  fs.mkdirSync(AUDIO_PUBLIC_DIR, { recursive: true });
+
+  const scenes: ManifestScene[] = [];
+  const keepClips = new Set<string>();
+  const keepAudio = new Set<string>();
+  const report: string[][] = [];
+
+  for (const sb of storyboard.scenes) {
+    const audio = readJson<AudioSceneResult>(path.join(AUDIO_TMP_DIR, `${sb.id}.json`), `audio da cena ${sb.id} (rode: node scripts/fv.mjs run tts)`);
+    const mp3Src = path.join(AUDIO_TMP_DIR, `${sb.id}.mp3`);
+    if (!fs.existsSync(mp3Src)) fail(`MP3 ausente: ${rel(mp3Src)} (rode: node scripts/fv.mjs run tts)`);
+    const audioDurationSec = round3(ffprobeDuration(mp3Src)); // mede de novo: fonte da verdade
+    if (Math.abs(audioDurationSec - audio.durationSec) > 0.05) warn(`${sb.id}: duracao do MP3 mudou desde o TTS (${audio.durationSec}s -> ${audioDurationSec}s)`);
+    if (!audio.words?.length) fail(`cena ${sb.id} sem timestamps de palavras (rode: node scripts/fv.mjs run tts --force)`);
+    if (audio.wordsSource === "fallback") warn(`${sb.id}: legendas com tempo estimado (edge-tts nao enviou WordBoundary)`);
+    fs.copyFileSync(mp3Src, path.join(AUDIO_PUBLIC_DIR, `${sb.id}.mp3`));
+    keepAudio.add(`${sb.id}.mp3`);
+
+    const baseSec = audioDurationSec + BREATHING_SEC;
+    let durationInFrames = Math.ceil(baseSec * FPS);
+    const scene: ManifestScene = {
+      id: sb.id,
+      type: sb.type,
+      title: sb.title,
+      ...(sb.criterionId ? { criterionId: sb.criterionId } : {}),
+      durationInFrames,
+      audioPublicPath: `assets/audio/${sb.id}.mp3`,
+      audioDurationSec,
+      words: audio.words,
+      telemetry: [],
+    };
+
+    if (sb.type === "demo") {
+      const webm = path.join(RAW_DIR, `${sb.id}.webm`);
+      if (!fs.existsSync(webm)) fail(`gravacao ausente para a cena demo ${sb.id}: ${rel(webm)} (rode o script do Playwright)`);
+      const telemetry = readJson<TelemetryEvent[]>(path.join(RAW_DIR, `${sb.id}.telemetry.json`), `telemetria da cena ${sb.id}`);
+      const metaFile = path.join(RAW_DIR, `${sb.id}.meta.json`);
+      const meta: SceneRecordingMeta | null = fs.existsSync(metaFile) ? readJson<SceneRecordingMeta>(metaFile, `meta da cena ${sb.id}`) : null;
+
+      const rawDuration = ffprobeDuration(webm);
+      let trimSec = meta?.readyAtSec != null ? Math.max(0, meta.readyAtSec - TRIM_LEAD_SEC) : 0;
+      const firstEvent = telemetry.length ? Math.min(...telemetry.map((e) => e.timeSec)) : Infinity;
+      trimSec = round3(Math.min(trimSec, Math.max(0, firstEvent - 0.3), Math.max(0, rawDuration - 1)));
+
+      const mp4 = path.join(CLIPS_DIR, `${sb.id}.mp4`);
+      convertToCfr(sb.id, webm, mp4, trimSec);
+      keepClips.add(`${sb.id}.mp4`);
+      const videoDurationSec = round3(ffprobeDuration(mp4));
+      const fr = ffprobeFrameRates(mp4);
+      if (fr.r !== "30/1" || fr.avg !== "30/1") warn(`${sb.id}: clipe nao ficou CFR 30fps (r=${fr.r}, avg=${fr.avg})`);
+
+      const rawRate = videoDurationSec / baseSec;
+      const playbackRate = Math.min(MAX_RATE, Math.max(MIN_RATE, Number(rawRate.toFixed(3))));
+      const videoPlaySec = videoDurationSec / playbackRate;
+      if (videoPlaySec > baseSec + 1 / FPS) {
+        // Mesmo a 2.2x o video passa da narracao: estende a cena para NUNCA cortar a prova do criterio.
+        durationInFrames = Math.ceil(videoPlaySec * FPS);
+        warn(
+          `${sb.id}: gravacao longa demais para a narracao (${videoDurationSec.toFixed(1)}s de video vs ${audioDurationSec.toFixed(1)}s de fala). ` +
+            `A cena foi estendida para ${(durationInFrames / FPS).toFixed(1)}s com ${(videoPlaySec - baseSec).toFixed(1)}s sem fala: ` +
+            `enriqueca a narracao ou divida a cena e rode tts + sync de novo.`,
+        );
+      }
+
+      const adjusted = adjustTelemetry(telemetry, trimSec, playbackRate, videoPlaySec);
+      const proofs = adjusted.filter((e) => PROOF_ACTIONS.includes(e.action));
+      if (proofs.length === 0) warn(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio pode nao ficar evidente`);
+      for (const p of proofs) if (!p.box && p.action !== "field_disappeared") warn(`${sb.id}: evento "${p.label}" sem boundingBox (sem zoom/destaque)`);
+
+      Object.assign(scene, {
+        durationInFrames,
+        videoPublicPath: `assets/clips/${sb.id}.mp4`,
+        videoDurationSec,
+        playbackRate,
+        telemetry: adjusted,
+        urlTimeline: adjustUrlTimeline(meta?.urlTimeline ?? [], trimSec, playbackRate),
+      });
+      report.push([sb.id, sb.type, audioDurationSec.toFixed(2), videoDurationSec.toFixed(2), `${playbackRate}x`, String(durationInFrames), String(adjusted.length)]);
+    } else {
+      report.push([sb.id, sb.type, audioDurationSec.toFixed(2), "-", "-", String(durationInFrames), "-"]);
+    }
+
+    scene.durationInFrames = Math.max(scene.durationInFrames, TRANSITION_FRAMES * 2 + 1);
+    scenes.push(scene);
+  }
+
+  const manifest: RenderManifest = {
+    fps: 30,
+    width: 1920,
+    height: 1080,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    transitionFrames: 12,
+    featureTitle: storyboard.featureTitle,
+    featureSubtitle: storyboard.featureSubtitle,
+    changesSummary: storyboard.changesSummary,
+    acceptanceCriteria: storyboard.acceptanceCriteria,
+    scenes,
+    appUrl: storyboard.appUrl,
+    voice: storyboard.voice,
+    generatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2) + "\n");
+  cleanStale(CLIPS_DIR, keepClips);
+  cleanStale(AUDIO_PUBLIC_DIR, keepAudio);
+
+  // Legendas .srt no mesmo tempo global do video (inicio de cada cena descontando as transicoes).
+  const lines: Caption[][] = [];
+  let startFrame = 0;
+  for (const s of scenes) {
+    const offsetMs = (startFrame / FPS) * 1000;
+    for (const chunk of chunkWords(s.words)) {
+      lines.push(
+        chunk.words.map((w, i) => ({
+          text: i === 0 ? w.word : ` ${w.word}`,
+          startMs: Math.round(offsetMs + w.startMs),
+          endMs: Math.round(offsetMs + w.endMs),
+          timestampMs: Math.round(offsetMs + (w.startMs + w.endMs) / 2),
+          confidence: null,
+        })),
+      );
+    }
+    startFrame += s.durationInFrames - TRANSITION_FRAMES;
+  }
+  fs.mkdirSync(path.dirname(SRT_PATH), { recursive: true });
+  fs.writeFileSync(SRT_PATH, serializeSrt({ lines }) + "\n");
+
+  const totalFrames = scenes.reduce((acc, s) => acc + s.durationInFrames, 0) - (scenes.length - 1) * TRANSITION_FRAMES;
+  const header = ["cena", "tipo", "audio(s)", "video(s)", "rate", "frames", "eventos"];
+  const widths = header.map((h, i) => Math.max(h.length, ...report.map((r) => r[i].length)));
+  const fmt = (row: string[]) => row.map((c, i) => c.padEnd(widths[i])).join("  ");
+  console.log(`\n${fmt(header)}\n${widths.map((w) => "-".repeat(w)).join("  ")}`);
+  for (const row of report) console.log(fmt(row));
+  console.log(
+    `\n[sync] OK - ${scenes.length} cenas, ${totalFrames} frames (${(totalFrames / FPS).toFixed(1)}s). ` +
+      `Manifesto: ${rel(MANIFEST_PATH)} | Legendas: ${rel(SRT_PATH)}${warnings.length ? ` | ${warnings.length} aviso(s)` : ""}`,
+  );
+}
+
+main();
