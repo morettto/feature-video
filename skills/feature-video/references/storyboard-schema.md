@@ -11,6 +11,8 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 | `appUrl` | string | URL onde o app roda (ex.: `http://localhost:3000`). Aparece na barra do navegador quando a gravação não registra outra. |
 | `voice` | string | `"pt-BR-AntonioNeural"` (padrão) ou `"pt-BR-FranciscaNeural"`. Só vozes `pt-BR-*` são aceitas. |
 | `voiceRate` | string? | Opcional. Ajuste fino da velocidade no edge-tts (`"+5%"`, `"-4%"`). Deixe ausente na dúvida. |
+| `voiceClone` | string? | Opcional. Nome de uma voz clonada (`fv voice`) para narrar com a voz da pessoa. `"off"` força a voz neural. **Sem o campo, vale o padrão do computador** (`fv voice use <nome>`), então normalmente você não precisa escrever nada. |
+| `brand` | `{ name?, accent?, accentSecondary? }`? | Opcional. Identidade visual: `name` aparece na abertura; `accent` (hex, ex.: `"#F97316"`) pinta destaques, chips e degradês. Pegue a cor principal do app (CSS/tailwind/tema) quando for óbvia. |
 | `changesSummary` | string[] | De 2 a 5 alterações **reais** tiradas do `git diff`, em linguagem de produto (aparecem como chips na abertura). |
 | `acceptanceCriteria` | `{ id, label }[]` | Todos os critérios. `id` curto (`ca-01`); `label` com até ~70 caracteres (cabe no HUD lateral). |
 | `scenes` | `StoryboardScene[]` | Ordem do vídeo: `intro` → `demo`... → `outro`. |
@@ -25,6 +27,9 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 | `criterionId` | string? | Obrigatório em toda cena `demo`. Precisa existir em `acceptanceCriteria`. Várias cenas podem apontar para o mesmo critério: o checklist marca ✅ após o último evento de prova da última delas. |
 | `narration` | string | Fala em pt-BR natural, com 10 a 22 palavras (veja o guia de estilo). |
 | `uiStepsDescription` | string? | O que o Playwright vai fazer na cena. Serve de guia para escrever o `tmp/record_feature.ts`. |
+| `lookFor` | string? | **Didática (recomendado em toda cena demo).** O que o espectador deve observar, em até ~8 palavras: `"o alerta vermelho abaixo do e-mail"`. Aparece no cartão de capítulo e como selo "Observe" durante a cena. |
+
+**Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (2,2 s) com o texto do critério e o `lookFor`. O app fica parado no primeiro quadro durante o cartão e começa a rodar logo depois; a narração já começa junto com o cartão, então abra a fala apresentando o critério ("Primeiro, vamos testar..."). Para desligar: `run sync -- --no-chapters`.
 
 **Validações automáticas do `run sync`:** ids únicos, `type` válido, `criterionId` existente, todo critério coberto por pelo menos uma cena `demo` (senão o sync falha), aviso se a primeira cena não for `intro` ou a última não for `outro`.
 
@@ -43,6 +48,7 @@ O que os comentários explicam:
   "featureSubtitle": "CPF obrigatório, entrega em outro endereço e confirmação do pedido",
   "appUrl": "http://localhost:3000/checkout",
   "voice": "pt-BR-AntonioNeural",
+  "brand": { "name": "Minha Loja", "accent": "#2563EB" },
   "changesSummary": [
     "CPF obrigatório e validado ao finalizar o pedido",
     "Campo condicional de endereço alternativo",
@@ -66,6 +72,7 @@ O que os comentários explicam:
       "title": "CPF obrigatório",
       "criterionId": "ca-01",
       "narration": "Primeiro, vamos testar a validação: ao tentar finalizar sem o CPF, o sistema bloqueia o envio e exibe o alerta em vermelho.",
+      "lookFor": "o alerta vermelho no campo CPF",
       "uiStepsDescription": "Abrir /checkout; clicar em Finalizar pedido com CPF vazio; marcar error_shown no alerta."
     },
     {
@@ -74,6 +81,7 @@ O que os comentários explicam:
       "title": "Endereço alternativo",
       "criterionId": "ca-02",
       "narration": "Marcando a entrega em outro endereço, o campo aparece na hora. Desmarcando, ele some e o formulário volta ao normal.",
+      "lookFor": "o campo de endereço surgindo e sumindo",
       "uiStepsDescription": "Clicar no checkbox; field_appeared no campo; digitar endereço; desmarcar; field_disappeared."
     },
     {
@@ -82,6 +90,7 @@ O que os comentários explicam:
       "title": "Pagamento em processamento",
       "criterionId": "ca-03",
       "narration": "Agora com um CPF válido, finalizamos o pedido e o loader mostra que o pagamento está sendo processado.",
+      "lookFor": "o loader no botão de pagamento",
       "uiStepsDescription": "Digitar CPF válido; clicar Finalizar; loading_start no spinner."
     },
     {
@@ -90,6 +99,7 @@ O que os comentários explicam:
       "title": "Pedido confirmado",
       "criterionId": "ca-03",
       "narration": "Em poucos segundos, o pedido é confirmado e o número aparece no aviso de sucesso.",
+      "lookFor": "o aviso verde com o número do pedido",
       "uiStepsDescription": "Aguardar o toast; success_shown com o número do pedido."
     },
     {

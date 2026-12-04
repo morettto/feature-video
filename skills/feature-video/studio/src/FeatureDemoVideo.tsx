@@ -7,9 +7,10 @@ import { ChecklistHUD, type HudItem } from "./components/ChecklistHUD";
 import { DemoScene } from "./components/DemoScene";
 import { IntroCard } from "./components/IntroCard";
 import { OutroCard } from "./components/OutroCard";
-import { PROOF_ACTIONS, THEME, type ManifestScene, type RenderManifest } from "./types";
+import { applyBrand, PROOF_ACTIONS, THEME, tint, type ManifestScene, type RenderManifest } from "./types";
 
 const manifest = manifestJson as unknown as RenderManifest;
+applyBrand(manifest.brand);
 const CLAMP = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 
 /** Segura o render ate a Inter (bundled, offline) estar carregada: tipografia identica em qualquer SO. */
@@ -68,9 +69,9 @@ const Backdrop: React.FC = () => {
       <AbsoluteFill
         style={{
           background:
-            `radial-gradient(1100px 720px at ${14 + drift}% 6%, rgba(99,102,241,0.24), transparent 62%),` +
+            `radial-gradient(1100px 720px at ${14 + drift}% 6%, ${tint(THEME.indigo, 0.24)}, transparent 62%),` +
             `radial-gradient(900px 640px at ${92 - drift}% 98%, rgba(16,185,129,0.14), transparent 60%),` +
-            "radial-gradient(1400px 900px at 50% 50%, rgba(139,92,246,0.06), transparent 70%)",
+            `radial-gradient(1400px 900px at 50% 50%, ${tint(THEME.violet, 0.06)}, transparent 70%)`,
         }}
       />
       <AbsoluteFill

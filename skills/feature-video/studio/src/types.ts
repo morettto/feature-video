@@ -33,6 +33,18 @@ export interface StoryboardScene {
   narration: string;
   /** Acoes que o Playwright executara nesta cena. */
   uiStepsDescription?: string;
+  /** Didatica: frase curta do que o espectador deve observar (ex.: "o alerta vermelho abaixo do e-mail"). */
+  lookFor?: string;
+}
+
+/** Identidade visual opcional do video (cor e nome da marca/produto). */
+export interface Brand {
+  /** Nome do produto/empresa mostrado na abertura e no encerramento. */
+  name?: string;
+  /** Cor de destaque em hex (ex.: "#F97316"). Padrao: indigo. */
+  accent?: string;
+  /** Segunda cor do degrade (opcional). */
+  accentSecondary?: string;
 }
 
 export interface Storyboard {
@@ -47,6 +59,10 @@ export interface Storyboard {
   scenes: StoryboardScene[];
   /** Opcional: ajuste fino de velocidade da voz no edge-tts (ex.: "+5%", "-4%"). */
   voiceRate?: string;
+  /** Opcional: nome de uma voz clonada (`fv voice`), ou "off" para forcar a voz neural. Sem o campo: padrao do computador. */
+  voiceClone?: string | null;
+  /** Opcional: cor e nome da marca. */
+  brand?: Brand;
 }
 
 /* ------------------------------------------------------------------ */
@@ -69,6 +85,9 @@ export interface AudioSceneResult {
   voice?: string;
   /** Hash do texto+voz usado para cache (evita regerar audio igual). */
   textHash?: string;
+  /** Nome da voz clonada aplicada (ausente = voz neural do edge-tts). */
+  voiceClone?: string;
+  cloneKey?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -153,6 +172,12 @@ export interface ManifestScene {
   telemetry: TelemetryEvent[];
   /** URLs visitadas (tempo ja ajustado ao playbackRate) para a barra do navegador. */
   urlTimeline?: UrlMark[];
+  /** Didatica: o que observar nesta cena. */
+  lookFor?: string;
+  /** Primeira cena do criterio: mostra o cartao de capitulo ("Criterio 2 de 3"). */
+  chapter?: { index: number; total: number };
+  /** Segundos em que o video do app comeca (depois do cartao de capitulo). */
+  videoStartSec?: number;
 }
 
 export interface RenderManifest {
@@ -169,6 +194,9 @@ export interface RenderManifest {
   scenes: ManifestScene[];
   appUrl?: string;
   voice?: string;
+  /** Voz clonada usada na narracao (se houver). */
+  voiceClone?: string;
+  brand?: Brand;
   generatedAt?: string;
 }
 
@@ -246,6 +274,24 @@ export const THEME = {
   fontFamily: '"Inter Variable", Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
   monoFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
 } as const;
+
+/** Duracao (s) do cartao de capitulo no inicio de cada criterio; o video do app comeca depois dele. */
+export const CHAPTER_SEC = 2.2;
+
+/** Cor com transparencia (funciona com hex ou qualquer cor CSS). */
+export const tint = (color: string, alpha: number): string => `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;
+
+const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** Aplica a cor da marca ao tema (chamado uma vez, antes do render). Cores invalidas sao ignoradas. */
+export function applyBrand(brand?: Brand): void {
+  const t = THEME as unknown as Record<string, string>;
+  if (brand?.accent && HEX_RE.test(brand.accent)) {
+    t.indigo = brand.accent;
+    t.indigoLight = `color-mix(in srgb, ${brand.accent} 55%, #ffffff)`;
+    t.violet = brand.accentSecondary && HEX_RE.test(brand.accentSecondary) ? brand.accentSecondary : `color-mix(in srgb, ${brand.accent} 70%, #8B5CF6)`;
+  }
+}
 
 export const LAYOUT = {
   canvas: { width: 1920, height: 1080 },

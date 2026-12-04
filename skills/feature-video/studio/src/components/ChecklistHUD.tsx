@@ -1,6 +1,6 @@
 import React from "react";
 import { spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { LAYOUT, THEME } from "../types";
+import { tint, LAYOUT, THEME } from "../types";
 
 export type CriterionStatus = "pending" | "active" | "done";
 
@@ -114,8 +114,8 @@ export const ChecklistHUD: React.FC<{ items: HudItem[]; opacity: number; slide: 
                 alignItems: "flex-start",
                 padding: compact ? "9px 10px" : "12px 12px",
                 borderRadius: 14,
-                background: active ? "rgba(99,102,241,0.14)" : isDone ? "rgba(16,185,129,0.06)" : "transparent",
-                border: `1px solid ${active ? `rgba(129,140,248,${0.35 + 0.25 * glow})` : "transparent"}`,
+                background: active ? `${tint(THEME.indigo, 0.14)}` : isDone ? "rgba(16,185,129,0.06)" : "transparent",
+                border: `1px solid ${active ? tint(THEME.indigoLight, 0.35 + 0.25 * glow) : "transparent"}`,
               }}
             >
               <StatusIcon status={item.status} since={item.framesSinceChange} />

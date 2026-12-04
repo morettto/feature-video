@@ -1,7 +1,7 @@
 import React from "react";
 import { AbsoluteFill, Html5Audio, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { CaptionsBar } from "./CaptionsBar";
-import { THEME, type ManifestScene, type RenderManifest } from "../types";
+import { tint, THEME, type ManifestScene, type RenderManifest } from "../types";
 
 const MAX_CHANGES = 5;
 const MAX_CRITERIA = 6;
@@ -73,8 +73,8 @@ export const IntroCard: React.FC<{ manifest: RenderManifest; scene: ManifestScen
             gap: 12,
             padding: "9px 18px",
             borderRadius: 999,
-            background: "rgba(99,102,241,0.14)",
-            border: "1px solid rgba(129,140,248,0.38)",
+            background: `${tint(THEME.indigo, 0.14)}`,
+            border: `1px solid ${tint(THEME.indigoLight, 0.38)}`,
             color: THEME.indigoLight,
             fontSize: 19,
             fontWeight: 700,
@@ -83,7 +83,7 @@ export const IntroCard: React.FC<{ manifest: RenderManifest; scene: ManifestScen
           }}
         >
           <div style={{ width: 10, height: 10, borderRadius: 99, background: THEME.red, opacity: recBlink, boxShadow: `0 0 10px ${THEME.red}` }} />
-          Demonstração da feature
+          {manifest.brand?.name ? `${manifest.brand.name} · Demonstração` : "Demonstração da feature"}
         </div>
         <h1
           style={{
@@ -94,7 +94,7 @@ export const IntroCard: React.FC<{ manifest: RenderManifest; scene: ManifestScen
             fontWeight: 800,
             letterSpacing: "-0.035em",
             maxWidth: 1560,
-            background: "linear-gradient(92deg, #FFFFFF 10%, #C7D2FE 70%, #A7F3D0 100%)",
+            background: `linear-gradient(92deg, #FFFFFF 10%, ${THEME.indigoLight} 70%, #A7F3D0 100%)`,
             WebkitBackgroundClip: "text",
             backgroundClip: "text",
             color: "transparent",
@@ -131,7 +131,7 @@ export const IntroCard: React.FC<{ manifest: RenderManifest; scene: ManifestScen
                     width: 24,
                     height: 24,
                     borderRadius: 8,
-                    background: "rgba(99,102,241,0.22)",
+                    background: `${tint(THEME.indigo, 0.22)}`,
                     color: THEME.indigoLight,
                     display: "flex",
                     alignItems: "center",

@@ -17,6 +17,7 @@ import path from "node:path";
 import { serializeSrt, type Caption } from "@remotion/captions";
 import { mediaBinary } from "./media";
 import {
+  CHAPTER_SEC,
   chunkWords,
   PROOF_ACTIONS,
   type AudioSceneResult,
@@ -49,6 +50,7 @@ const TRIM_LEAD_SEC = 0.15;
 const args = new Set(process.argv.slice(2));
 const ALLOW_UNCOVERED = args.has("--allow-uncovered");
 const FORCE_REENCODE = args.has("--reencode");
+const NO_CHAPTERS = args.has("--no-chapters");
 
 const warnings: string[] = [];
 const warn = (msg: string) => {
@@ -171,6 +173,8 @@ function main(): void {
   const keepAudio = new Set<string>();
   const report: string[][] = [];
 
+  const audioClones = new Set<string>();
+  const chapterSeen = new Set<string>();
   for (const sb of storyboard.scenes) {
     const audio = readJson<AudioSceneResult>(path.join(AUDIO_TMP_DIR, `${sb.id}.json`), `audio da cena ${sb.id} (rode: node scripts/fv.mjs run tts)`);
     const mp3Src = path.join(AUDIO_TMP_DIR, `${sb.id}.mp3`);
@@ -178,6 +182,7 @@ function main(): void {
     const audioDurationSec = round3(ffprobeDuration(mp3Src)); // mede de novo: fonte da verdade
     if (Math.abs(audioDurationSec - audio.durationSec) > 0.05) warn(`${sb.id}: duracao do MP3 mudou desde o TTS (${audio.durationSec}s -> ${audioDurationSec}s)`);
     if (!audio.words?.length) fail(`cena ${sb.id} sem timestamps de palavras (rode: node scripts/fv.mjs run tts --force)`);
+    audioClones.add(audio.voiceClone ?? "");
     if (audio.wordsSource === "fallback") warn(`${sb.id}: legendas com tempo estimado (edge-tts nao enviou WordBoundary)`);
     fs.copyFileSync(mp3Src, path.join(AUDIO_PUBLIC_DIR, `${sb.id}.mp3`));
     keepAudio.add(`${sb.id}.mp3`);
@@ -189,6 +194,7 @@ function main(): void {
       type: sb.type,
       title: sb.title,
       ...(sb.criterionId ? { criterionId: sb.criterionId } : {}),
+      ...(sb.lookFor?.trim() ? { lookFor: sb.lookFor.trim() } : {}),
       durationInFrames,
       audioPublicPath: `assets/audio/${sb.id}.mp3`,
       audioDurationSec,
@@ -215,12 +221,17 @@ function main(): void {
       const fr = ffprobeFrameRates(mp4);
       if (fr.r !== "30/1" || fr.avg !== "30/1") warn(`${sb.id}: clipe nao ficou CFR 30fps (r=${fr.r}, avg=${fr.avg})`);
 
-      const rawRate = videoDurationSec / baseSec;
+      // Primeira cena do criterio: cartao de capitulo antes do video (didatica). O video comeca depois dele.
+      const isChapter = !!sb.criterionId && !chapterSeen.has(sb.criterionId) && !NO_CHAPTERS;
+      if (sb.criterionId) chapterSeen.add(sb.criterionId);
+      const lead = isChapter ? CHAPTER_SEC : 0;
+      const windowSec = Math.max(1, baseSec - lead);
+      const rawRate = videoDurationSec / windowSec;
       const playbackRate = Math.min(MAX_RATE, Math.max(MIN_RATE, Number(rawRate.toFixed(3))));
       const videoPlaySec = videoDurationSec / playbackRate;
-      if (videoPlaySec > baseSec + 1 / FPS) {
+      if (videoPlaySec + lead > baseSec + 1 / FPS) {
         // Mesmo a 2.2x o video passa da narracao: estende a cena para NUNCA cortar a prova do criterio.
-        durationInFrames = Math.ceil(videoPlaySec * FPS);
+        durationInFrames = Math.ceil((videoPlaySec + lead) * FPS);
         warn(
           `${sb.id}: gravacao longa demais para a narracao (${videoDurationSec.toFixed(1)}s de video vs ${audioDurationSec.toFixed(1)}s de fala). ` +
             `A cena foi estendida para ${(durationInFrames / FPS).toFixed(1)}s com ${(videoPlaySec - baseSec).toFixed(1)}s sem fala: ` +
@@ -228,7 +239,7 @@ function main(): void {
         );
       }
 
-      const adjusted = adjustTelemetry(telemetry, trimSec, playbackRate, videoPlaySec);
+      const adjusted = adjustTelemetry(telemetry, trimSec, playbackRate, videoPlaySec).map((e) => ({ ...e, timeSec: round3(e.timeSec + lead) }));
       const proofs = adjusted.filter((e) => PROOF_ACTIONS.includes(e.action));
       if (proofs.length === 0) warn(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio pode nao ficar evidente`);
       for (const p of proofs) if (!p.box && p.action !== "field_disappeared") warn(`${sb.id}: evento "${p.label}" sem boundingBox (sem zoom/destaque)`);
@@ -239,7 +250,8 @@ function main(): void {
         videoDurationSec,
         playbackRate,
         telemetry: adjusted,
-        urlTimeline: adjustUrlTimeline(meta?.urlTimeline ?? [], trimSec, playbackRate),
+        urlTimeline: adjustUrlTimeline(meta?.urlTimeline ?? [], trimSec, playbackRate).map((m) => ({ ...m, timeSec: round3(m.timeSec + lead) })),
+        ...(lead ? { videoStartSec: lead } : {}),
       });
       report.push([sb.id, sb.type, audioDurationSec.toFixed(2), videoDurationSec.toFixed(2), `${playbackRate}x`, String(durationInFrames), String(adjusted.length)]);
     } else {
@@ -249,6 +261,15 @@ function main(): void {
     scene.durationInFrames = Math.max(scene.durationInFrames, TRANSITION_FRAMES * 2 + 1);
     scenes.push(scene);
   }
+
+  // Capitulos didaticos: a cena com cartao ganha "Criterio N de T".
+  const totalCriteria = storyboard.acceptanceCriteria.length;
+  for (const sc of scenes) {
+    if (!sc.videoStartSec || !sc.criterionId) continue;
+    const index = storyboard.acceptanceCriteria.findIndex((c) => c.id === sc.criterionId) + 1;
+    if (index > 0) sc.chapter = { index, total: totalCriteria };
+  }
+  const clonedWith = audioClones.size === 1 ? [...audioClones][0] || undefined : undefined;
 
   const manifest: RenderManifest = {
     fps: 30,
@@ -264,6 +285,8 @@ function main(): void {
     scenes,
     appUrl: storyboard.appUrl,
     voice: storyboard.voice,
+    ...(clonedWith ? { voiceClone: clonedWith } : {}),
+    ...(storyboard.brand ? { brand: storyboard.brand } : {}),
     generatedAt: new Date().toISOString(),
   };
   fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2) + "\n");

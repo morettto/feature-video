@@ -1,0 +1,22 @@
+# Changelog
+
+## 2.0.0
+
+### Novo
+- **Voz clonada nativa, local e gratuita.** `fv voice record` abre um gravador no navegador (~30 s de leitura) e clona a voz; `fv voice clone <audio> --consent` clona de um arquivo. O edge-tts fala o roteiro e o conversor de timbre do OpenVoice V2 (MIT) troca o timbre **sem mudar a duração**, então legendas e sincronia continuam exatas. Tudo roda na CPU, com ambiente compartilhado entre projetos em `~/.feature-video/`. A voz recém-criada vira o padrão; `voice use`, `voice test` e `voice remove` completam o fluxo. Consentimento obrigatório.
+- **Capítulos didáticos.** A primeira cena de cada critério abre com o cartão "Critério N de T" e "O que observar"; o app fica parado no primeiro quadro durante o cartão e roda logo depois. Campo novo `lookFor` no storyboard, com o selo "Observe" no cabeçalho da cena.
+- **Identidade visual.** Campo `brand` (`name`, `accent`, `accentSecondary`): a cor da marca pinta destaques, chips, degradês e o fundo; o nome aparece na abertura.
+- **Um comando.** `fv go` prepara o que faltar (setup, teste de fumaça) e gera o vídeo; `run all` executa tts → gravação → sync → typecheck → render com resumo final, e sobe o app local (`npm run dev`/`start`) sozinho se ele estiver parado.
+- Ajuda do `fv.mjs` reescrita; `doctor` mostra a voz da narração.
+
+### Melhorado
+- O setup sempre atualiza os arquivos internos da skill (`fv.mjs`, motor de voz); só os arquivos que o usuário costuma personalizar ganham `.fv-new` em caso de conflito.
+- README reescrito com GIF de demonstração.
+
+## 1.1.1
+- `demo` copia a skill para dentro da loja de exemplo.
+- `doctor` e `setup` validam a gravação de vídeo do Playwright (FFmpeg ausente ou incompatível) e o setup baixa o FFmpeg de gravação.
+- Erro claro quando o Playwright não gera o vídeo de uma cena.
+
+## 1.1.0
+- Primeira versão pública: vídeo narrado em pt-BR com edge-tts, gravação com Playwright e render com Remotion; auto-instalação em Windows, Linux e macOS.

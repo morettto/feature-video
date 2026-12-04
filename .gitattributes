@@ -4,3 +4,4 @@
 *.mp3 binary
 *.cmd text eol=crlf
 *.bat text eol=crlf
+*.gif binary

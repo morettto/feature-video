@@ -1,9 +1,10 @@
 import React from "react";
-import { AbsoluteFill, Freeze, Html5Audio, OffthreadVideo, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Freeze, Html5Audio, OffthreadVideo, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BrowserFrame } from "./BrowserFrame";
 import { CaptionsBar } from "./CaptionsBar";
 import { ZoomCamera } from "./ZoomCamera";
-import { LAYOUT, THEME, type ManifestScene, type RenderManifest, type UrlMark } from "../types";
+import { ChapterCard, LookForPill } from "./ChapterCard";
+import { CHAPTER_SEC, tint, LAYOUT, THEME, type ManifestScene, type RenderManifest, type UrlMark } from "../types";
 
 function urlAt(timeline: UrlMark[] | undefined, timeSec: number, fallback: string): string {
   if (!timeline?.length) return fallback;
@@ -24,7 +25,8 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
   const criterion = manifest.acceptanceCriteria.find((c) => c.id === scene.criterionId);
   const timeSec = frame / fps;
   const rate = scene.playbackRate ?? 1;
-  const lastPlayableFrame = Math.max(0, Math.floor(((scene.videoDurationSec ?? 0) / rate) * fps) - 2);
+  const startFrame = Math.round((scene.videoStartSec ?? 0) * fps);
+  const lastPlayableFrame = Math.max(0, startFrame + Math.floor(((scene.videoDurationSec ?? 0) / rate) * fps) - 2);
   const enter = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 20 });
 
   return (
@@ -49,8 +51,8 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
             style={{
               padding: "5px 12px",
               borderRadius: 8,
-              background: "rgba(99,102,241,0.18)",
-              border: "1px solid rgba(129,140,248,0.4)",
+              background: `${tint(THEME.indigo, 0.18)}`,
+              border: `1px solid ${tint(THEME.indigoLight, 0.4)}`,
               color: THEME.indigoLight,
               fontSize: 16,
               fontWeight: 800,
@@ -88,13 +90,16 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
               width={browser.contentWidth}
               height={browser.contentHeight}
             >
-              <Freeze frame={lastPlayableFrame} active={frame > lastPlayableFrame}>
-                <OffthreadVideo
-                  src={staticFile(scene.videoPublicPath)}
-                  playbackRate={rate}
-                  muted
-                  style={{ width: browser.contentWidth, height: browser.contentHeight, display: "block" }}
-                />
+              {/* Antes do inicio (cartao de capitulo) o 1o quadro fica parado; no fim, o ultimo. */}
+              <Freeze frame={frame < startFrame ? startFrame : lastPlayableFrame} active={frame < startFrame || frame > lastPlayableFrame}>
+                <Sequence from={startFrame} layout="none">
+                  <OffthreadVideo
+                    src={staticFile(scene.videoPublicPath)}
+                    playbackRate={rate}
+                    muted
+                    style={{ width: browser.contentWidth, height: browser.contentHeight, display: "block" }}
+                  />
+                </Sequence>
               </Freeze>
             </ZoomCamera>
           ) : (
@@ -104,6 +109,11 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
           )}
         </BrowserFrame>
       </div>
+
+      {scene.lookFor ? <LookForPill text={scene.lookFor} delayFrames={scene.chapter ? Math.round(CHAPTER_SEC * fps) - 6 : 10} /> : null}
+      {scene.chapter && criterion ? (
+        <ChapterCard index={scene.chapter.index} total={scene.chapter.total} label={criterion.label} lookFor={scene.lookFor} />
+      ) : null}
 
       <CaptionsBar
         words={scene.words}

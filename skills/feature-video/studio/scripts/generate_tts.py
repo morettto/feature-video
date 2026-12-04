@@ -338,6 +338,115 @@ async def process_scene(scene: dict[str, Any], voice: str, rate: str | None, for
     return result
 
 
+
+# --------------------------------------------------------------------------- #
+# voz clonada (opcional, 100% local: OpenVoice V2 via scripts/voice_clone.py)  #
+# --------------------------------------------------------------------------- #
+
+FV_HOME = Path(os.environ.get("FV_HOME") or Path.home() / ".feature-video")
+OFF_VALUES = {"", "off", "none", "nenhuma", "false", "0", "edge", "edge-tts"}
+
+
+def resolve_clone(storyboard: dict[str, Any]) -> str | None:
+    """Qual voz clonada usar: storyboard.voiceClone > FV_VOICE_CLONE > padrao salvo com `fv voice use`."""
+    if "voiceClone" in storyboard:
+        value = storyboard.get("voiceClone")
+    elif os.environ.get("FV_VOICE_CLONE") is not None:
+        value = os.environ.get("FV_VOICE_CLONE")
+    else:
+        try:
+            value = json.loads((FV_HOME / "config.json").read_text(encoding="utf-8")).get("voiceClone")
+        except Exception:
+            value = None
+    value = str(value or "").strip().lower()
+    return None if value in OFF_VALUES else value
+
+
+def ffmpeg_binary() -> str | None:
+    env = os.environ.get("FV_FFMPEG")
+    if env and (Path(env).exists() or shutil.which(env)):
+        return env
+    return shutil.which("ffmpeg")
+
+
+def ffmpeg(args: list[str]) -> None:
+    binary = ffmpeg_binary()
+    if not binary:
+        raise RuntimeError("FFmpeg indisponivel (rode via fv.mjs)")
+    subprocess.run([binary, "-v", "error", "-y", *args], check=True)
+
+
+def clone_key(name: str) -> str:
+    prof = FV_HOME / "voices" / name / "profile.json"
+    try:
+        created = json.loads(prof.read_text(encoding="utf-8")).get("createdAt", "")
+    except Exception:
+        raise SystemExit(
+            f"[tts] ERRO: a voz clonada '{name}' nao existe neste computador. Crie com "
+            f"`node <skill>/scripts/fv.mjs voice clone <arquivo> --name {name}` (ou `voice record`), "
+            "ou tire o campo voiceClone do storyboard para usar a voz padrao."
+        )
+    return f"{name}@{created}"
+
+
+def apply_clone(results: list[dict[str, Any]], name: str | None) -> int:
+    """Troca o timbre das cenas pela voz clonada, mantendo a duracao e os tempos das palavras."""
+    key = clone_key(name) if name else None
+    todo: list[dict[str, Any]] = []
+    for r in results:
+        sid = r["sceneId"]
+        mp3, edge = AUDIO_DIR / f"{sid}.mp3", AUDIO_DIR / f"{sid}.edge.mp3"
+        if r.get("cloneKey") == key:
+            continue
+        if not r.get("cloneKey") or not edge.exists():
+            shutil.copyfile(mp3, edge)  # o mp3 atual e a fala original do edge-tts
+        if key is None:
+            shutil.copyfile(edge, mp3)
+            r.pop("cloneKey", None)
+            r.pop("voiceClone", None)
+            r["durationSec"] = round(ffprobe_duration(mp3), 3)
+            (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[tts] {sid}: voz padrao do edge-tts restaurada")
+            continue
+        todo.append(r)
+    if not todo:
+        if key:
+            print(f"[tts] voz clonada '{name}': cache ok")
+        return 0
+
+    py = os.environ.get("FV_VOICE_PYTHON")
+    if not py or not Path(py).exists():
+        print(
+            "[tts] ERRO: a clonagem de voz ainda nao foi instalada neste computador. Rode uma vez: "
+            "node <skill>/scripts/fv.mjs voice setup",
+            file=sys.stderr,
+        )
+        return 3
+    work = AUDIO_DIR / "_clone"
+    work.mkdir(parents=True, exist_ok=True)
+    args: list[str] = []
+    for r in todo:
+        sid = r["sceneId"]
+        src, dst = work / f"{sid}.src.wav", work / f"{sid}.out.wav"
+        ffmpeg(["-i", str(AUDIO_DIR / f"{sid}.edge.mp3"), "-ac", "1", "-ar", "22050", str(src)])
+        args += ["--src", str(src), "--dst", str(dst)]
+    print(f"[tts] aplicando a voz clonada '{name}' em {len(todo)} cena(s) (local, sem internet)...")
+    code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "convert", "--name", name, *args]).returncode
+    if code != 0:
+        print("[tts] ERRO: a conversao de voz falhou (veja a mensagem acima).", file=sys.stderr)
+        return code
+    for r in todo:
+        sid = r["sceneId"]
+        mp3 = AUDIO_DIR / f"{sid}.mp3"
+        ffmpeg(["-i", str(work / f"{sid}.out.wav"), "-ar", "44100", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", str(mp3)])
+        duration = ffprobe_duration(mp3)
+        r.update({"durationSec": round(duration, 3), "words": sanitize_timings(r["words"], duration), "cloneKey": key, "voiceClone": name})
+        (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[tts] {sid}: {duration:.2f}s com a voz clonada '{name}'")
+    shutil.rmtree(work, ignore_errors=True)
+    return 0
+
+
 def network_hint(exc: BaseException) -> str:
     text = f"{type(exc).__name__} {exc}".lower()
     via_proxy = bool(os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"))
@@ -369,10 +478,12 @@ async def run(args: argparse.Namespace) -> int:
 
     print(f"[tts] voz: {voice}  |  edge-tts {getattr(edge_tts, '__version__', '?')}  |  cenas: {len(scenes)}")
     failures: list[tuple[str, BaseException]] = []
+    results: list[dict[str, Any]] = []
     total = 0.0
     for scene in scenes:
         try:
             result = await process_scene(scene, voice, rate, args.force)
+            results.append(result)
             total += float(result["durationSec"])
         except Exception as exc:
             failures.append((str(scene["id"]), exc))
@@ -384,7 +495,13 @@ async def run(args: argparse.Namespace) -> int:
         if hint:
             print(f"[tts] Dica: {hint}", file=sys.stderr)
         return 1
-    print(f"[tts] OK - narracao total {total:.2f}s em {len(scenes)} cena(s). Arquivos em tmp/audio/")
+    clone = resolve_clone(storyboard)
+    code = apply_clone(results, clone)
+    if code != 0:
+        return code
+    total = sum(float(r["durationSec"]) for r in results)
+    who = f"voz clonada '{clone}'" if clone else voice
+    print(f"[tts] OK - narracao total {total:.2f}s em {len(scenes)} cena(s) ({who}). Arquivos em tmp/audio/")
     return 0
 
 

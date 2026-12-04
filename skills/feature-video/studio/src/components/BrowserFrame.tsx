@@ -1,6 +1,6 @@
 import React from "react";
 import { useCurrentFrame } from "remotion";
-import { THEME } from "../types";
+import { tint, THEME } from "../types";
 
 interface BrowserFrameProps {
   url: string;
@@ -47,7 +47,7 @@ export const BrowserFrame: React.FC<BrowserFrameProps> = ({ url, width, contentH
         overflow: "hidden",
         background: "#0F1424",
         border: "1px solid rgba(255,255,255,0.10)",
-        boxShadow: "0 50px 120px rgba(0,0,0,0.55), 0 0 0 1px rgba(99,102,241,0.10), 0 0 90px rgba(99,102,241,0.14)",
+        boxShadow: `0 50px 120px rgba(0,0,0,0.55), 0 0 0 1px ${tint(THEME.indigo, 0.10)}, 0 0 90px ${tint(THEME.indigo, 0.14)}`,
       }}
     >
       <div

@@ -1,6 +1,6 @@
 ---
 name: feature-video
-description: Gera UM vídeo MP4 narrado em pt-BR, 100% gratuito (edge-tts + Playwright + Remotion), que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade, com zoom automático no elemento, cursor com clique, checklist de critérios e legendas palavra por palavra. Verifica e instala sozinha tudo o que precisa na primeira execução. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite" ou quiser provar visualmente uma entrega.
+description: Gera UM vídeo MP4 narrado em pt-BR, 100% gratuito (edge-tts + Playwright + Remotion), que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade, com zoom automático, cursor, capítulos didáticos, checklist, legendas palavra por palavra e a cor da marca. Narra com voz neural ou com a VOZ CLONADA do usuário (local, OpenVoice V2). Prepara tudo sozinha na primeira execução. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite", "vídeo com a minha voz", "clonar minha voz" ou quiser provar visualmente uma entrega.
 argument-hint: "[feature + critérios de aceite + URL do app (opcional)]"
 ---
 
@@ -8,22 +8,25 @@ argument-hint: "[feature + critérios de aceite + URL do app (opcional)]"
 
 Pedido do usuário (se vier vazio, use a mensagem que acionou a skill): $ARGUMENTS
 
-**Entrega final:** um único `.feature-video-studio/out/feature-demo.mp4` (1920x1080, 30fps, H.264 + áudio) na raiz do projeto, contínuo e narrado em pt-BR. O vídeo tem abertura (título, resumo do diff, critérios), uma ou mais cenas por critério de aceite gravadas no app real, e encerramento com todos os critérios "Validado". As legendas saem em `out/feature-demo.srt`.
+**Entrega final:** um único `.feature-video-studio/out/feature-demo.mp4` (1920x1080, 30fps, H.264 + áudio) na raiz do projeto, contínuo e narrado em pt-BR. O vídeo tem abertura (título, resumo do diff, critérios), um capítulo por critério de aceite ("Critério 2 de 3" + "O que observar") gravado no app real, e encerramento com todos os critérios "Validado". As legendas saem em `out/feature-demo.srt`.
+
+**Caminho curto (o normal):** `node "<FV>" go` prepara tudo → você escreve `tmp/storyboard.json` + `tmp/record_feature.ts` → `node .feature-video-studio/scripts/fv.mjs run all` gera o vídeo (sobe o app local sozinho se ele estiver parado). As seções abaixo detalham cada parte.
 
 ## Regras invioláveis
 
-1. **100% gratuito.** A voz é **só** `edge-tts` com `pt-BR-AntonioNeural` (padrão) ou `pt-BR-FranciscaNeural`. É proibido usar ElevenLabs, OpenAI TTS, Cartesia ou qualquer API com chave ou cartão, mesmo que pacotes como `@remotion/elevenlabs` apareçam no `node_modules`.
+1. **100% gratuito.** A voz é **só** `edge-tts` com `pt-BR-AntonioNeural` (padrão) ou `pt-BR-FranciscaNeural`, opcionalmente com o timbre trocado pela **voz clonada local** da skill (`fv voice`, OpenVoice V2, MIT). É proibido usar ElevenLabs, OpenAI TTS, Cartesia ou qualquer API com chave ou cartão, mesmo que pacotes como `@remotion/elevenlabs` apareçam no `node_modules`.
 2. **Isolamento.** Tudo roda dentro de `.feature-video-studio/`, criado pela própria skill. Nunca instale dependências no projeto do usuário. Nunca altere o código da aplicação para "forçar" um critério.
 3. **O áudio comanda o tempo.** Gere a narração antes de sincronizar. As durações saem do MP3 real. Nunca chute durações.
 4. **CFR obrigatório.** O `sync` converte a gravação para MP4 a 30fps. Nunca importe `.webm` direto no Remotion.
 5. **Nada de mockups.** Cada critério é executado no app rodando, com assert real antes do `markEvent`. Se um critério **falhar de verdade**, pare e relate o bug: nunca gere um vídeo dizendo que ele foi validado.
+6. **Voz só com consentimento.** Clone apenas a voz do próprio usuário ou de alguém que autorizou. Nunca clone a voz de terceiros (famosos, colegas, clientes) a partir de áudios encontrados; se o pedido for esse, recuse e ofereça a voz neural.
 
-## Os dois comandos que você usa
+## Os comandos que você usa
 
 - `FV` = `scripts/fv.mjs` **dentro da pasta desta skill** (a pasta deste SKILL.md). Exemplos: `.claude/skills/feature-video/scripts/fv.mjs`, `~/.claude/skills/feature-video/scripts/fv.mjs` ou `.agents/skills/feature-video/scripts/fv.mjs`. Ele verifica e instala tudo.
 - `FVS` = `.feature-video-studio/scripts/fv.mjs` (existe depois do primeiro setup). Ele roda as etapas, sempre a partir da **raiz do projeto**: `node .feature-video-studio/scripts/fv.mjs run <etapa>`.
 
-Rode tudo a partir da raiz do repositório do app. Os comandos funcionam iguais no Windows (PowerShell/Git Bash), no Linux e no macOS.
+Atalhos: `node "<FV>" go` (faz o que faltar: setup → teste de fumaça → vídeo) e `node "<FVS>" run all` (tts → gravação → sync → typecheck → render, com resumo final). Rode tudo a partir da raiz do repositório do app. Os comandos funcionam iguais no Windows (PowerShell/Git Bash), no Linux e no macOS.
 
 ## Passo 0: verificar e preparar o ambiente (sempre, é rápido)
 
@@ -33,6 +36,16 @@ Rode tudo a partir da raiz do repositório do app. Os comandos funcionam iguais 
    - `STATUS: NEEDS_SYSTEM`: falta algo do **sistema operacional**, como o Python ou bibliotecas do Chromium no Linux. **Peça permissão ao usuário em uma linha** e rode `node "<FV>" install-system python` (winget no Windows, brew no macOS, apt/dnf/pacman no Linux) ou `install-system chromium-deps`. Comandos com `sudo` podem pedir senha: se você não tiver terminal interativo, mostre o comando para o usuário rodar. Depois, rode `setup` de novo.
 2. Se o doctor mostrar `Teste de fumaça: ainda não rodou` (primeira vez neste projeto), rode `node .feature-video-studio/scripts/fv.mjs run smoke` antes do vídeo real. Ele grava uma página de teste, gera a voz real, sincroniza e renderiza, e deve terminar com `CADEIA COMPLETA OK` e `edge-tts real: VALIDADO`. Se falhar no edge-tts, veja o troubleshooting (rede/proxy) antes de continuar.
 3. Se `node` não existir, peça ao usuário para instalar o Node.js 20+ (https://nodejs.org). Nada funciona sem ele.
+
+## Voz clonada (quando o usuário pedir "com a minha voz")
+
+A clonagem é local e gratuita: o edge-tts fala o roteiro e o conversor de timbre do OpenVoice V2 troca o timbre pelo do usuário, **sem mudar a duração** (legendas e sincronia ficam perfeitas). Prepara-se uma vez por computador e vale para todos os projetos.
+
+1. `node "<FV>" voice` mostra o estado. Se a clonagem não estiver instalada, avise em uma linha ("vou baixar o motor de voz, ~1 GB na 1a vez") e rode `node "<FV>" voice setup`.
+2. Para criar a voz:
+   - **Gravar agora (mais fácil):** `node "<FV>" voice record <nome>` abre uma página no navegador com um texto para ler por ~30 s. O comando só termina quando o usuário clicar em "Clonar esta voz". Diga ao usuário o que fazer na página.
+   - **De um arquivo** que o usuário forneceu (wav/mp3/m4a/ogg, 20 a 60 s de fala limpa): **confirme antes com o usuário** que a voz é dele ou autorizada, e só então rode `node "<FV>" voice clone "<arquivo>" --name <nome> --consent`.
+3. A voz recém-criada vira o padrão: os próximos `run tts`/`run all` já saem com ela (não precisa mexer no storyboard). `voice test` gera uma amostra em `out/voz-<nome>.mp3`; `voice use off` volta à voz neural; `voice use <nome>` troca.
 
 ## Passo 1: ativar as sub-skills
 
@@ -52,10 +65,14 @@ Siga **exatamente** `references/storyboard-schema.md`. Resumo:
 - Cenas `intro` → uma ou mais `demo` por critério (cada uma com `criterionId`) → `outro`. Os ids viram nomes de arquivo (`intro`, `ca-01`, `ca-02b`, `outro`).
 - Narração em português natural e conversacional, com 10 a 22 palavras por cena. Divida fluxos longos em cenas sequenciais. Nunca leia código, URLs ou símbolos. Bom exemplo: *"Primeiro, vamos testar a validação: ao tentar enviar sem preencher o CPF, o sistema bloqueia o envio e exibe o alerta em vermelho."*
 - `changesSummary` traz de 2 a 5 itens curtos tirados do diff real. `voice` padrão: `pt-BR-AntonioNeural`.
+- **Didática:** dê a toda cena demo um `lookFor` curto ("o alerta vermelho abaixo do e-mail"). A primeira cena de cada critério vira um capítulo com cartão "Critério N de T"; comece a narração dela apresentando o critério.
+- **Marca:** se o app tiver uma cor principal clara (CSS, tailwind, tema), preencha `brand: { "name": "...", "accent": "#hex" }`. O vídeo inteiro adota a cor.
 
 ## Passo 4: narração gratuita (audio-first)
 
-Rode `node .feature-video-studio/scripts/fv.mjs run tts`. Cada cena deve sair com `(edge-tts)`. Se uma cena sair `(fallback)`, rode `node .feature-video-studio/scripts/fv.mjs run tts --force --only <id>`. Mudou só o texto? Rode `tts` + `sync` de novo, sem regravar.
+> Atalho: depois de escrever o storyboard e o `tmp/record_feature.ts` (Passo 5), `run all` executa os Passos 4 a 8 de uma vez e para na primeira etapa com problema, dizendo o que corrigir. Use as etapas avulsas abaixo para depurar.
+
+Rode `node .feature-video-studio/scripts/fv.mjs run tts`. Cada cena deve sair com `(edge-tts)`. Se houver voz clonada padrão, o tts aplica o timbre em seguida (`com a voz clonada '<nome>'`), localmente. Se uma cena sair `(fallback)`, rode `node .feature-video-studio/scripts/fv.mjs run tts --force --only <id>`. Mudou só o texto? Rode `tts` + `sync` de novo, sem regravar.
 
 ## Passo 5: execução real dos critérios (Playwright)
 
@@ -147,6 +164,7 @@ Rode `node .feature-video-studio/scripts/fv.mjs run sync`. Ele converte WebM →
 
 - [ ] `doctor` com `STATUS: READY` (e o smoke já passou uma vez neste projeto).
 - [ ] 100% dos critérios com cena demo, assert real e evento de prova.
-- [ ] Narração em pt-BR via edge-tts (`wordsSource: "edge-tts"`), sem APIs pagas.
+- [ ] Narração em pt-BR via edge-tts (`wordsSource: "edge-tts"`), sem APIs pagas (voz clonada só com consentimento).
+- [ ] Toda cena demo com `lookFor`; `brand` preenchido quando o app tem cor própria.
 - [ ] `sync` sem avisos pendentes e `typecheck` limpo.
 - [ ] `out/feature-demo.mp4` renderizado e conferido; relatório entregue ao usuário.
