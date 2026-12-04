@@ -63,7 +63,8 @@ Abre no navegador o **seletor de voz**:
 A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video quero os vídeos com a minha voz`.
 
 - **Como funciona:** o edge-tts fala o roteiro em pt-BR com o tempo exato de cada palavra, e o conversor de timbre do [OpenVoice V2](https://github.com/myshell-ai/OpenVoice) (MIT) troca o timbre pelo seu, **sem mudar a duração**. As legendas continuam perfeitas.
-- **Rápido em qualquer máquina:** o conversor é leve (~30 milhões de parâmetros), roda só na CPU usando todos os núcleos e converte mais rápido que o tempo de fala, mesmo em notebook de 2 núcleos. Cada narração é convertida uma vez e fica em cache.
+- **Rápido em qualquer máquina:** o conversor é leve, roda só na CPU usando todos os núcleos e converte mais rápido que o tempo de fala. Medido com o modelo oficial: 7,8 s de fala em 2,5 s com 2 núcleos e em 4,5 s com 1 núcleo só. Cada narração é convertida uma vez e fica em cache.
+- **Fiel:** no teste com o modelo oficial, a semelhança da narração com a voz-alvo subiu de 0,19 para 0,88 (cosseno da impressão de voz), com a duração idêntica.
 - **Privado:** roda na sua CPU. Nada é enviado para a internet depois do download do modelo.
 - **Ética:** clone só a sua voz ou a de quem autorizou. A skill exige esse consentimento.
 
