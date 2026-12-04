@@ -46,7 +46,7 @@ O resultado sai em `.feature-video-studio/out/feature-demo.mp4`, com legendas em
 
 ## Experimentar sem projeto próprio
 
-A skill cria uma loja de exemplo com uma feature pronta, histórico git e critérios de aceite:
+A skill cria uma loja de exemplo com uma feature pronta, histórico git e critérios de aceite. A própria skill é copiada para dentro da loja, então o `/feature-video` já funciona lá:
 
 ```bash
 node .claude/skills/feature-video/scripts/fv.mjs demo loja-exemplo

@@ -559,6 +559,12 @@ export class SceneRecorder {
     await p.close();
     await ctx.close();
     const src = await video.path();
+    if (!fs.existsSync(src)) {
+      throw new Error(
+        `[${this.sceneId}] o Playwright nao gerou o video da cena (${src}). O FFmpeg de gravacao do Playwright falhou ou nao existe: ` +
+          "rode o doctor/setup da skill (ele baixa o FFmpeg certo) e grave de novo.",
+      );
+    }
     const videoPath = path.join(this.rawDir, `${this.sceneId}.webm`);
     await moveFile(src, videoPath);
 

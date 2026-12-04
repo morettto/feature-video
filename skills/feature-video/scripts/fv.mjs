@@ -278,12 +278,23 @@ function chromiumLaunchTest(ctx) {
   const script =
     "const { chromium } = require('playwright');" +
     "chromium.launch({ headless: true, executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined, channel: process.env.FV_BROWSER_CHANNEL || undefined })" +
-    ".then(async (b) => { console.log(b.version()); await b.close(); })" +
+    // abre uma pagina gravando video: tambem prova que o FFmpeg de gravacao do Playwright existe
+    ".then(async (b) => { const v = b.version(); try { const c = await b.newContext({ recordVideo: { dir: require('os').tmpdir() } });" +
+    " const pg = await c.newPage(); await pg.waitForTimeout(600); const vid = pg.video(); await pg.close(); await c.close();" +
+    " const f = vid && await vid.path(); if (!f || !require('fs').existsSync(f)) throw new Error('ffmpeg: gravacao de video falhou (arquivo nao gerado)');" +
+    " require('fs').rmSync(f, { force: true }); } finally { await b.close(); } console.log(v); })" +
     ".catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });";
   const r = sh(process.execPath, ["-e", script], { cwd: ctx.studioDir, timeout: 90_000 });
   const err = `${r.stderr ?? ""}`;
   const missingLibs = /missing (dependencies|libraries)|shared libraries|install-deps|Host system is missing/i.test(err);
-  return { ok: r.status === 0, version: firstLine(r.stdout), error: firstLine(err), missingLibs };
+  const missingFfmpeg = /ffmpeg/i.test(err) && /doesn't exist|install ffmpeg/i.test(err);
+  const brokenFfmpeg = /gravacao de video falhou/.test(err);
+  const error = missingFfmpeg
+    ? "FFmpeg de gravacao do Playwright nao baixado"
+    : brokenFfmpeg
+      ? "o Chromium abre, mas a gravacao de video nao gera arquivo (FFmpeg do Playwright incompativel: rode o setup de novo)"
+      : firstLine(err);
+  return { ok: r.status === 0, version: firstLine(r.stdout), error, missingLibs };
 }
 
 function skillsDirAgent(skillDir) {
@@ -532,7 +543,7 @@ function ensureChromium(ctx) {
     out("   usando navegador definido por variavel de ambiente (download pulado)");
   } else {
     const cli = path.join(ctx.studioDir, "node_modules", "playwright", "cli.js");
-    const code = live(process.execPath, [cli, "install", "--only-shell", "chromium"], { cwd: ctx.studioDir });
+    const code = live(process.execPath, [cli, "install", "--only-shell", "chromium", "ffmpeg"], { cwd: ctx.studioDir });
     if (code !== 0) out("   ! download do Chromium falhou (veja a mensagem acima)");
   }
   const t = chromiumLaunchTest(ctx);
@@ -809,7 +820,7 @@ async function main() {
         return 1;
       }
       const mod = await import(pathToFileURL(demo).href);
-      return mod.createDemoProject(rest[0] ?? "feature-video-demo");
+      return mod.createDemoProject(rest[0] ?? "feature-video-demo", path.dirname(HERE));
     }
     case "info": {
       const state = loadState(ctx);

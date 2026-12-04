@@ -185,7 +185,19 @@ function git(root, args) {
   });
 }
 
-export function createDemoProject(destArg) {
+// Copia a skill para dentro do projeto de exemplo, no mesmo caminho relativo em que ela foi
+// instalada no projeto atual (.claude/skills/..., .agents/skills/...). Assim o agente aberto na
+// pasta do exemplo encontra /feature-video. Instalacao global (~/.claude/skills) nao precisa de copia.
+function copySkillInto(root, skillDir) {
+  if (!skillDir) return null;
+  const rel = path.relative(process.cwd(), skillDir);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  const dest = path.join(root, rel);
+  fs.cpSync(skillDir, dest, { recursive: true, filter: (src) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(src) });
+  return rel.split(path.sep)[0];
+}
+
+export function createDemoProject(destArg, skillDir) {
   const root = path.resolve(destArg);
   if (fs.existsSync(root) && fs.readdirSync(root).length > 0) {
     console.log(`A pasta ${root} ja existe e nao esta vazia. Escolha outra pasta.`);
@@ -195,7 +207,8 @@ export function createDemoProject(destArg) {
   const pkg = { name: "loja-exemplo", version: "1.0.0", private: true, type: "module", scripts: { dev: "node server.mjs" } };
   write(root, "package.json", `${JSON.stringify(pkg, null, 2)}\n`);
   write(root, "server.mjs", SERVER);
-  write(root, ".gitignore", "node_modules/\n");
+  const skillRoot = copySkillInto(root, skillDir);
+  write(root, ".gitignore", `node_modules/\n${skillRoot ? `${skillRoot}/\n` : ""}`);
   write(root, "public/styles.css", CSS);
   write(root, "public/index.html", HTML_BASE);
   write(root, "public/app.js", JS_BASE);
@@ -216,6 +229,7 @@ export function createDemoProject(destArg) {
   }
 
   console.log(`\nProjeto de exemplo criado em ${root}${hasGit ? " (branch feature/newsletter-validacao, base main)" : " (git nao encontrado: sem historico)"}`);
+  if (skillRoot) console.log(`Skill copiada para ${path.join(root, path.relative(process.cwd(), skillDir))}`);
   console.log("\nPara experimentar:");
   console.log(`  cd "${root}"`);
   console.log("  npm run dev            (deixe rodando: http://localhost:4173)");
