@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>/feature-video · Voz dos vídeos</title>
+<style>
+  :root { --bg:#0b0f19; --line:rgba(255,255,255,.09); --text:#f8fafc; --muted:#a5b0c2; --dim:#64748b; --accent:#6366f1; --ok:#10b981; --bad:#ef4444; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:radial-gradient(900px 600px at 15% 0%, rgba(99,102,241,.25), transparent 60%), radial-gradient(800px 600px at 100% 100%, rgba(16,185,129,.14), transparent 60%), var(--bg); color:var(--text); font:16px/1.55 Inter, "Segoe UI", Roboto, Arial, sans-serif; display:flex; justify-content:center; padding:36px 20px 60px; }
+  main { width:min(820px,100%); }
+  .tag { display:inline-block; font-size:12px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:#a5b4fc; background:rgba(99,102,241,.15); border:1px solid rgba(129,140,248,.35); padding:4px 10px; border-radius:999px; }
+  h1 { font-size:34px; line-height:1.15; margin:14px 0 6px; letter-spacing:-.02em; }
+  h2 { font-size:15px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); margin:30px 0 12px; }
+  p.sub { color:var(--muted); margin:0; }
+  .now { margin-top:18px; display:flex; align-items:center; gap:12px; padding:14px 18px; border-radius:14px; background:rgba(16,185,129,.1); border:1px solid rgba(52,211,153,.35); }
+  .now b { color:#34d399; }
+  .list { display:grid; gap:10px; }
+  .voice { display:flex; align-items:center; gap:14px; padding:14px 16px; border-radius:14px; background:rgba(17,24,39,.85); border:1.5px solid var(--line); transition:border-color .2s, background .2s; }
+  .voice.sel { border-color:var(--ok); background:rgba(16,185,129,.08); }
+  .avatar { width:44px; height:44px; border-radius:12px; display:grid; place-items:center; font-size:20px; background:rgba(99,102,241,.18); flex:none; }
+  .voice .info { flex:1; min-width:0; }
+  .voice .name { font-weight:700; font-size:17px; }
+  .voice .desc { color:var(--muted); font-size:14px; }
+  button { font:inherit; font-weight:700; border:0; border-radius:11px; padding:10px 16px; cursor:pointer; color:white; background:linear-gradient(135deg, var(--accent), #8b5cf6); }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--muted); }
+  button.play { background:rgba(255,255,255,.07); color:var(--text); min-width:92px; }
+  button.rec { background:linear-gradient(135deg, #ef4444, #db2777); }
+  button.big { padding:14px 22px; font-size:17px; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .pill { font-size:12px; font-weight:800; color:#34d399; letter-spacing:.06em; text-transform:uppercase; }
+  .empty { color:var(--dim); font-size:15px; padding:6px 2px; }
+  .card { background:rgba(17,24,39,.85); border:1px solid var(--line); border-radius:16px; padding:22px; }
+  label { font-size:14px; font-weight:600; display:block; margin-bottom:6px; }
+  input[type=text] { width:100%; padding:12px 14px; border-radius:10px; border:1.5px solid #334155; background:#0f172a; color:var(--text); font:inherit; }
+  .consent { display:flex; gap:10px; align-items:flex-start; margin:14px 0 4px; font-size:14px; color:#cbd5e1; cursor:pointer; }
+  .consent input { margin-top:4px; width:18px; height:18px; }
+  .script { font-size:19px; line-height:1.6; color:#e2e8f0; margin:16px 0 6px; padding:16px; border-radius:12px; background:rgba(255,255,255,.03); border:1px solid var(--line); }
+  .script span { transition:color .3s; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:14px; }
+  .meter { flex:1; min-width:140px; height:10px; border-radius:99px; background:rgba(255,255,255,.07); overflow:hidden; }
+  .meter i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--ok), #a3e635); transition:width .08s; }
+  .time { font-variant-numeric:tabular-nums; color:var(--muted); min-width:56px; text-align:right; }
+  .msg { margin-top:12px; font-size:15px; min-height:22px; }
+  .msg.ok { color:#34d399; } .msg.bad { color:#f87171; }
+  .hint { color:var(--dim); font-size:13px; margin-top:8px; }
+  audio { width:100%; margin-top:12px; }
+  .prep { margin-top:12px; padding:12px 14px; border-radius:10px; background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.35); color:#fde68a; font-size:14px; }
+  .prep pre { margin:8px 0 0; max-height:110px; overflow:auto; font-size:12px; color:#cbd5e1; white-space:pre-wrap; }
+  .foot { margin-top:30px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; color:var(--dim); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">/feature-video · voz</span>
+  <h1>Escolha a voz dos seus vídeos</h1>
+  <p class="sub">Ouça, escolha e pronto. Ou grave 30 segundos e os vídeos passam a falar com a sua voz.</p>
+  <div class="now" id="now">Carregando…</div>
+
+  <h2>Vozes prontas</h2>
+  <div class="list" id="builtins"></div>
+
+  <h2>Minhas vozes</h2>
+  <div class="list" id="clones"></div>
+
+  <h2>Gravar minha voz</h2>
+  <div class="card" id="recCard">
+    <label for="name">Nome da voz</label>
+    <input id="name" type="text" placeholder="ex.: moretto" maxlength="40" autocomplete="off" />
+    <label class="consent"><input id="consent" type="checkbox" /> <span>Esta voz é <b>minha</b>, ou tenho <b>autorização</b> da pessoa para usar a voz dela nos vídeos.</span></label>
+    <div class="script" id="script">
+      <span>Olá! Esta é a minha voz para os vídeos de demonstração.</span>
+      <span>Hoje vou mostrar, passo a passo, como a nova funcionalidade foi construída e testada.</span>
+      <span>Primeiro, conferimos as validações: campos obrigatórios, mensagens de erro e alertas.</span>
+      <span>Depois, seguimos o caminho feliz, com carregamento, confirmação e sucesso na tela.</span>
+      <span>Cada critério de aceite aparece comprovado, de verdade, na aplicação rodando.</span>
+      <span>Simples, rápido e sem complicação. Vamos começar?</span>
+    </div>
+    <p class="hint">Leia o texto em voz alta, num lugar silencioso, com o seu tom natural. De 25 a 60 segundos é o ideal. Nada sai do seu computador.</p>
+    <div class="row">
+      <button id="rec" class="rec big">● Gravar</button>
+      <div class="meter"><i id="level"></i></div>
+      <div class="time" id="time">0:00</div>
+    </div>
+    <audio id="recPreview" controls hidden></audio>
+    <div class="row">
+      <button id="save" class="big" disabled>Salvar e usar esta voz</button>
+      <button id="redo" class="ghost" hidden>Gravar de novo</button>
+    </div>
+    <div class="prep" id="prep" hidden></div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="foot">
+    <span>A escolha vale para todos os projetos deste computador.</span>
+    <button class="ghost" id="done">Concluir e fechar</button>
+  </div>
+</main>
+<audio id="player" hidden></audio>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const MIN_SEC = 15, MAX_SEC = 120;
+  let state = null, ctx, stream, node, source, chunks = [], sampleRate = 48000, startedAt = 0, timer = null, wavBlob = null, pendingSave = false;
+
+  const api = async (url, opts) => { const r = await fetch(url, opts); const d = await r.json().catch(() => ({})); if (!r.ok || d.ok === false) throw new Error(d.error || r.statusText); return d; };
+  const say = (t, k = "") => { $("msg").textContent = t; $("msg").className = "msg " + k; };
+  const nameOk = () => /^[a-z0-9][a-z0-9_-]{0,39}$/.test($("name").value.trim());
+  const refresh = () => { $("save").disabled = !(wavBlob && nameOk() && $("consent").checked) || pendingSave; };
+  $("name").addEventListener("input", () => { $("name").value = $("name").value.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9_-]/g, "-"); refresh(); });
+  $("consent").addEventListener("change", refresh);
+
+  function isSel(kind, id) { return state && state.current.kind === kind && state.current.id === id; }
+  function voiceRow(kind, v) {
+    const el = document.createElement("div");
+    el.className = "voice" + (isSel(kind, v.id) ? " sel" : "");
+    el.innerHTML = `<div class="avatar">${kind === "clone" ? "🎙️" : v.gender === "f" ? "👩" : "👨"}</div>
+      <div class="info"><div class="name"></div><div class="desc"></div></div>
+      <button class="play">▶ Ouvir</button>
+      ${isSel(kind, v.id) ? '<span class="pill">✓ Em uso</span>' : '<button class="use">Usar</button>'}
+      ${kind === "clone" ? '<button class="ghost rm" title="Remover">✕</button>' : ""}`;
+    el.querySelector(".name").textContent = v.label;
+    el.querySelector(".desc").textContent = v.desc;
+    el.querySelector(".play").onclick = (e) => play(kind, v.id, e.currentTarget);
+    const use = el.querySelector(".use");
+    if (use) use.onclick = async () => { await api("/use", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, id: v.id }) }); await load(); };
+    const rm = el.querySelector(".rm");
+    if (rm) rm.onclick = async () => { if (confirm(`Remover a voz "${v.label}"?`)) { await api("/remove", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: v.id }) }); await load(); } };
+    return el;
+  }
+  async function play(kind, id, btn) {
+    const old = btn.textContent; btn.textContent = "⏳ Gerando…"; btn.disabled = true;
+    try {
+      const p = $("player"); p.src = `/preview?kind=${kind}&id=${encodeURIComponent(id)}&t=${Date.now()}`;
+      await p.play(); btn.textContent = "■ Tocando";
+      p.onended = () => { btn.textContent = old; };
+    } catch (e) { btn.textContent = old; alert("Não consegui gerar a amostra. Veja o terminal."); }
+    finally { btn.disabled = false; }
+  }
+  async function load() {
+    state = await api("/state");
+    const cur = state.current.kind === "clone" ? state.clones.find((c) => c.id === state.current.id) : state.builtins.find((b) => b.id === state.current.id);
+    $("now").innerHTML = `🔊 Os vídeos estão sendo narrados com: <b>${cur ? cur.label : state.current.id}</b>${state.current.kind === "clone" ? " (sua voz clonada)" : ""}`;
+    $("builtins").replaceChildren(...state.builtins.map((v) => voiceRow("builtin", v)));
+    $("clones").replaceChildren(...(state.clones.length ? state.clones.map((v) => voiceRow("clone", v)) : [Object.assign(document.createElement("div"), { className: "empty", textContent: "Nenhuma ainda. Grave a sua logo abaixo." })]));
+    renderPrep();
+  }
+  function renderPrep() {
+    const s = state && state.setup;
+    if (!s || (!s.running && !s.error)) { $("prep").hidden = true; return; }
+    $("prep").hidden = false;
+    $("prep").innerHTML = s.running ? `⏳ Preparando o motor de voz (só na primeira vez, alguns minutos). Pode continuar gravando.<pre></pre>` : `⚠️ A preparação falhou. Veja o terminal e tente de novo.<pre></pre>`;
+    $("prep").querySelector("pre").textContent = s.tail || "";
+  }
+
+  function encodeWav(buffers, rate) {
+    const length = buffers.reduce((n, b) => n + b.length, 0);
+    const pcm = new Float32Array(length); let off = 0; for (const b of buffers) { pcm.set(b, off); off += b.length; }
+    const view = new DataView(new ArrayBuffer(44 + length * 2));
+    const w = (o, s) => [...s].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+    w(0, "RIFF"); view.setUint32(4, 36 + length * 2, true); w(8, "WAVEfmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); w(36, "data"); view.setUint32(40, length * 2, true);
+    for (let i = 0; i < length; i++) { const s = Math.max(-1, Math.min(1, pcm[i])); view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+    return new Blob([view], { type: "audio/wav" });
+  }
+  async function start() {
+    if (state && !state.cloneReady && !(state.setup && state.setup.running)) { api("/prepare", { method: "POST" }).then(load).catch(() => {}); }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+    catch (e) { say("Não consegui acessar o microfone. Libere a permissão no navegador e tente de novo.", "bad"); return; }
+    ctx = new AudioContext(); sampleRate = ctx.sampleRate; chunks = []; wavBlob = null;
+    source = ctx.createMediaStreamSource(stream); node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = (ev) => { const d = ev.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d)); let pk = 0; for (let i = 0; i < d.length; i += 8) pk = Math.max(pk, Math.abs(d[i])); $("level").style.width = Math.min(100, pk * 160) + "%"; };
+    source.connect(node); node.connect(ctx.destination); startedAt = Date.now();
+    timer = setInterval(() => {
+      const sec = (Date.now() - startedAt) / 1000;
+      $("time").textContent = `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+      const spans = $("script").children; const idx = Math.min(spans.length - 1, Math.floor(sec / 5));
+      [...spans].forEach((s, i) => (s.style.color = i === idx ? "#fff" : i < idx ? "#64748b" : "#e2e8f0"));
+      if (sec >= MAX_SEC) stop();
+    }, 200);
+    $("rec").textContent = "■ Parar"; $("recPreview").hidden = true; $("redo").hidden = true; say("Gravando… leia o texto acima com calma.");
+  }
+  function stop() {
+    clearInterval(timer); timer = null;
+    node && node.disconnect(); source && source.disconnect(); stream && stream.getTracks().forEach((t) => t.stop()); ctx && ctx.close();
+    $("level").style.width = "0"; $("rec").textContent = "● Gravar";
+    const sec = (Date.now() - startedAt) / 1000;
+    if (sec < MIN_SEC) { say(`Ficou curto (${Math.round(sec)}s). Grave pelo menos ${MIN_SEC} segundos; o ideal é 30 ou mais.`, "bad"); return; }
+    wavBlob = encodeWav(chunks, sampleRate);
+    $("recPreview").src = URL.createObjectURL(wavBlob); $("recPreview").hidden = false; $("redo").hidden = false;
+    say(nameOk() && $("consent").checked ? "Ouça se ficou bom e clique em Salvar e usar esta voz." : "Ótimo! Agora preencha o nome e marque a autorização.", "ok");
+    refresh();
+  }
+  $("rec").onclick = () => (timer ? stop() : start());
+  $("redo").onclick = () => { wavBlob = null; refresh(); start(); };
+  $("save").onclick = async () => {
+    pendingSave = true; refresh(); $("rec").disabled = true;
+    try {
+      while (true) {
+        await load();
+        if (state.cloneReady) break;
+        if (state.setup && state.setup.error) throw new Error("a preparação do motor de voz falhou");
+        if (!state.setup || !state.setup.running) await api("/prepare", { method: "POST" });
+        say("Preparando o motor de voz (só na primeira vez). Assim que terminar, sua voz é salva sozinha…");
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      say("Clonando a sua voz no seu computador…");
+      const d = await api(`/upload?name=${encodeURIComponent($("name").value.trim())}&consent=1`, { method: "POST", body: wavBlob });
+      say(`Pronto! A voz "${d.name}" foi salva e já é a voz dos seus vídeos.`, "ok");
+      wavBlob = null; $("recPreview").hidden = true; $("redo").hidden = true; $("name").value = ""; $("consent").checked = false;
+      await load();
+    } catch (e) { say("Não deu certo: " + e.message, "bad"); }
+    finally { pendingSave = false; $("rec").disabled = false; refresh(); }
+  };
+  $("done").onclick = async () => { await api("/done", { method: "POST" }).catch(() => {}); document.body.innerHTML = '<main style="text-align:center;padding-top:120px"><h1>Tudo certo ✅</h1><p class="sub">Pode fechar esta aba e voltar ao agente.</p></main>'; };
+  setInterval(() => { if (state && state.setup && state.setup.running) load().catch(() => {}); }, 4000);
+  load().then(() => { if (location.hash === "#gravar") $("recCard").scrollIntoView({ behavior: "smooth" }); if (state.suggestName) $("name").value = state.suggestName; refresh(); }).catch((e) => ($("now").textContent = "Erro ao carregar: " + e.message));
+})();
+</script>
+</body>
+</html>

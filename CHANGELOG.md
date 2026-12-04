@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.0
+
+### Novo
+- **Seletor de voz no navegador.** `fv voice` abre uma página para ouvir e escolher uma voz pronta (as vozes pt-BR que o edge-tts confirma), escolher uma voz já gravada ou gravar a própria voz e usá-la. A escolha vale para todos os projetos do computador e tem prioridade sobre o storyboard. Na primeira gravação, o motor de clonagem se instala sozinho em segundo plano; a página mostra o progresso e salva a voz quando ele termina.
+- **Prints de evidência.** Cada evento de prova tira um print da tela no instante exato; o passo `prints` (incluído no `run all`) gera `out/prints/<criterio>-<n>.png` com o critério, "Critério N de T", a descrição, "O que observar" e o elemento destacado (vermelho para erro, verde para sucesso), mais `index.html` (galeria) e `prints.md`.
+- Voz clonada mais natural: a voz base segue o tom da pessoa (grave → Antonio, aguda → Francisca).
+- `voice use <nome>` aceita vozes prontas e clonadas; `voice test` gera a amostra da voz atual.
+
+### Melhorado
+- Conversão de voz usa todos os núcleos da CPU.
+- Página do seletor carrega na hora (estado lido do disco, sem subir o Python).
+- O setup atualiza sempre todos os scripts internos do estúdio.
+
 ## 2.0.0
 
 ### Novo

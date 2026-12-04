@@ -1,6 +1,6 @@
 ---
 name: feature-video
-description: Gera UM vídeo MP4 narrado em pt-BR, 100% gratuito (edge-tts + Playwright + Remotion), que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade, com zoom automático, cursor, capítulos didáticos, checklist, legendas palavra por palavra e a cor da marca. Narra com voz neural ou com a VOZ CLONADA do usuário (local, OpenVoice V2). Prepara tudo sozinha na primeira execução. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite", "vídeo com a minha voz", "clonar minha voz" ou quiser provar visualmente uma entrega.
+description: Gera UM vídeo MP4 narrado em pt-BR, 100% gratuito (edge-tts + Playwright + Remotion), que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade, com zoom automático, cursor, capítulos didáticos, checklist, legendas palavra por palavra e a cor da marca. Narra com a voz que o usuário escolher (vozes prontas ou a VOZ DELE, gravada no navegador e clonada localmente) e entrega também PRINTS anotados de cada critério. Prepara tudo sozinha na primeira execução. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite", "vídeo com a minha voz", "trocar a voz", "clonar minha voz", "prints dos critérios" ou quiser provar visualmente uma entrega.
 argument-hint: "[feature + critérios de aceite + URL do app (opcional)]"
 ---
 
@@ -8,7 +8,7 @@ argument-hint: "[feature + critérios de aceite + URL do app (opcional)]"
 
 Pedido do usuário (se vier vazio, use a mensagem que acionou a skill): $ARGUMENTS
 
-**Entrega final:** um único `.feature-video-studio/out/feature-demo.mp4` (1920x1080, 30fps, H.264 + áudio) na raiz do projeto, contínuo e narrado em pt-BR. O vídeo tem abertura (título, resumo do diff, critérios), um capítulo por critério de aceite ("Critério 2 de 3" + "O que observar") gravado no app real, e encerramento com todos os critérios "Validado". As legendas saem em `out/feature-demo.srt`.
+**Entrega final:** um único `.feature-video-studio/out/feature-demo.mp4` (1920x1080, 30fps, H.264 + áudio) na raiz do projeto, contínuo e narrado em pt-BR. O vídeo tem abertura (título, resumo do diff, critérios), um capítulo por critério de aceite ("Critério 2 de 3" + "O que observar") gravado no app real, e encerramento com todos os critérios "Validado". As legendas saem em `out/feature-demo.srt` e os **prints de evidência** em `out/prints/` (uma imagem anotada por prova de cada critério: critério, descrição e o elemento destacado; mais `index.html` com a galeria e `prints.md` para colar no PR).
 
 **Caminho curto (o normal):** `node "<FV>" go` prepara tudo → você escreve `tmp/storyboard.json` + `tmp/record_feature.ts` → `node .feature-video-studio/scripts/fv.mjs run all` gera o vídeo (sobe o app local sozinho se ele estiver parado). As seções abaixo detalham cada parte.
 
@@ -37,15 +37,14 @@ Atalhos: `node "<FV>" go` (faz o que faltar: setup → teste de fumaça → víd
 2. Se o doctor mostrar `Teste de fumaça: ainda não rodou` (primeira vez neste projeto), rode `node .feature-video-studio/scripts/fv.mjs run smoke` antes do vídeo real. Ele grava uma página de teste, gera a voz real, sincroniza e renderiza, e deve terminar com `CADEIA COMPLETA OK` e `edge-tts real: VALIDADO`. Se falhar no edge-tts, veja o troubleshooting (rede/proxy) antes de continuar.
 3. Se `node` não existir, peça ao usuário para instalar o Node.js 20+ (https://nodejs.org). Nada funciona sem ele.
 
-## Voz clonada (quando o usuário pedir "com a minha voz")
+## Voz da narração (escolher, ouvir ou gravar a própria)
 
-A clonagem é local e gratuita: o edge-tts fala o roteiro e o conversor de timbre do OpenVoice V2 troca o timbre pelo do usuário, **sem mudar a duração** (legendas e sincronia ficam perfeitas). Prepara-se uma vez por computador e vale para todos os projetos.
+**Um comando:** `node "<FV>" voice` abre no navegador o seletor de voz. Nele o usuário ouve e escolhe uma voz pronta (Antonio, Francisca e as demais pt-BR do edge-tts), escolhe uma voz que já gravou, ou **grava a própria voz** (lê um texto por ~30 s, marca a autorização e clica em "Salvar e usar esta voz"). Na primeira gravação o motor de clonagem se instala sozinho em segundo plano. A escolha vale para todos os projetos do computador e os próximos vídeos já saem com ela: **não escreva `voice`/`voiceClone` no storyboard** para não sobrescrever a escolha do usuário.
 
-1. `node "<FV>" voice` mostra o estado. Se a clonagem não estiver instalada, avise em uma linha ("vou baixar o motor de voz, ~1 GB na 1a vez") e rode `node "<FV>" voice setup`.
-2. Para criar a voz:
-   - **Gravar agora (mais fácil):** `node "<FV>" voice record <nome>` abre uma página no navegador com um texto para ler por ~30 s. O comando só termina quando o usuário clicar em "Clonar esta voz". Diga ao usuário o que fazer na página.
-   - **De um arquivo** que o usuário forneceu (wav/mp3/m4a/ogg, 20 a 60 s de fala limpa): **confirme antes com o usuário** que a voz é dele ou autorizada, e só então rode `node "<FV>" voice clone "<arquivo>" --name <nome> --consent`.
-3. A voz recém-criada vira o padrão: os próximos `run tts`/`run all` já saem com ela (não precisa mexer no storyboard). `voice test` gera uma amostra em `out/voz-<nome>.mp3`; `voice use off` volta à voz neural; `voice use <nome>` troca.
+- Quando o usuário pedir para trocar a voz ou usar a voz dele: rode `node "<FV>" voice` (o comando fica aberto até ele clicar em "Concluir") e diga em uma linha o que fazer na página.
+- Atalhos sem navegador: `voice use <antonio|francisca|nome-da-voz>`, `voice status`, `voice test` (amostra em `out/voz-<nome>.mp3`).
+- A clonagem é local e gratuita (OpenVoice V2, MIT): o edge-tts fala o roteiro na voz base de tom parecido e o conversor troca o timbre **sem mudar a duração** (legendas e sincronia perfeitas). Roda em CPU, usando todos os núcleos.
+- Arquivo de áudio fornecido pelo usuário: confirme antes que a voz é dele ou autorizada e rode `voice clone "<arquivo>" --name <nome> --consent`.
 
 ## Passo 1: ativar as sub-skills
 
@@ -129,9 +128,13 @@ async function main(): Promise<void> {
 main().catch((err) => { console.error(err); process.exit(1); });
 ```
 
-3. Rode `node .feature-video-studio/scripts/fv.mjs run record`.
+3. Rode `node .feature-video-studio/scripts/fv.mjs run record`. Cada `markEvent` de prova tira também o print da tela naquele instante (`print: false` no último argumento desliga um print específico).
 4. Se um seletor ou assert falhar, abra `.feature-video-studio/tmp/raw/<id>.error.png`, inspecione o DOM real, corrija o script e regrave **só aquela cena**: defina a variável `FV_ONLY=<id>` (no PowerShell: `$env:FV_ONLY="<id>"`) antes do `run record`. Com `FV_HEADED=1`, o navegador fica visível.
 5. Para cada evento relevante, marque o que aconteceu: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`loading_end`, `success_shown` ou `highlight`. Cada critério precisa de **pelo menos um evento de prova com boundingBox**.
+
+## Passo 5b: prints de evidência
+
+`node .feature-video-studio/scripts/fv.mjs run prints` monta `out/prints/<criterio>-<n>.png` (1600x1000): chip do critério, "Critério N de T", texto do critério, "O que observar", o print do app com o elemento destacado (vermelho para erro, verde para sucesso) e a etiqueta do evento. Gera também `index.html` (galeria) e `prints.md`. O `run all` já faz isso. Todo critério precisa ter pelo menos um print; se o aviso "sem print para ..." aparecer, grave de novo.
 
 ## Passo 6: sincronização e manifesto
 
@@ -151,7 +154,7 @@ Rode `node .feature-video-studio/scripts/fv.mjs run sync`. Ele converte WebM →
 
 1. Rode `node .feature-video-studio/scripts/fv.mjs run render`. No fim, ele imprime o caminho e o tamanho do MP4.
 2. Valide: arquivo > 50 KB, com vídeo + áudio, e duração igual à soma do manifesto (a tabela do `sync` mostra o total).
-3. Responda ao usuário com: caminho completo do MP4 (e do `.srt`), duração total, a lista de critérios comprovados (id → cena → evento de prova), a voz usada e quaisquer avisos ou limitações.
+3. Responda ao usuário com: caminho completo do MP4 (e do `.srt` e da pasta `out/prints`), duração total, a lista de critérios comprovados (id → cena → evento de prova), a voz usada e quaisquer avisos ou limitações.
 
 ## Quando parar e perguntar
 
@@ -167,4 +170,4 @@ Rode `node .feature-video-studio/scripts/fv.mjs run sync`. Ele converte WebM →
 - [ ] Narração em pt-BR via edge-tts (`wordsSource: "edge-tts"`), sem APIs pagas (voz clonada só com consentimento).
 - [ ] Toda cena demo com `lookFor`; `brand` preenchido quando o app tem cor própria.
 - [ ] `sync` sem avisos pendentes e `typecheck` limpo.
-- [ ] `out/feature-demo.mp4` renderizado e conferido; relatório entregue ao usuário.
+- [ ] `out/feature-demo.mp4` renderizado e conferido; `out/prints/` com print de todos os critérios; relatório entregue ao usuário.

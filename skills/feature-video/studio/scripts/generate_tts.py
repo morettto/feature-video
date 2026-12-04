@@ -362,6 +362,29 @@ def resolve_clone(storyboard: dict[str, Any]) -> str | None:
     return None if value in OFF_VALUES else value
 
 
+def fv_config() -> dict[str, Any]:
+    try:
+        return json.loads((FV_HOME / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def resolve_voice(storyboard: dict[str, Any], clone: str | None) -> str:
+    """Voz neural usada: com voz clonada, a base do perfil (tom parecido); senao a escolhida no seletor
+    (`fv voice`), senao a do storyboard."""
+    if clone:
+        try:
+            base = json.loads((FV_HOME / "voices" / clone / "profile.json").read_text(encoding="utf-8")).get("baseVoice")
+        except Exception:
+            base = None
+        if base:
+            return str(base)
+    chosen = fv_config().get("voice")
+    if isinstance(chosen, str) and chosen.startswith("pt-BR-"):
+        return chosen
+    return str(storyboard["voice"])
+
+
 def ffmpeg_binary() -> str | None:
     env = os.environ.get("FV_FFMPEG")
     if env and (Path(env).exists() or shutil.which(env)):
@@ -464,7 +487,8 @@ def network_hint(exc: BaseException) -> str:
 
 async def run(args: argparse.Namespace) -> int:
     storyboard = load_storyboard(Path(args.storyboard))
-    voice = storyboard["voice"]
+    clone = resolve_clone(storyboard)
+    voice = resolve_voice(storyboard, clone)
     rate = storyboard.get("voiceRate")
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -495,7 +519,6 @@ async def run(args: argparse.Namespace) -> int:
         if hint:
             print(f"[tts] Dica: {hint}", file=sys.stderr)
         return 1
-    clone = resolve_clone(storyboard)
     code = apply_clone(results, clone)
     if code != 0:
         return code

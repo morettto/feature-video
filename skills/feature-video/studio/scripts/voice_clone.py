@@ -134,6 +134,8 @@ class Converter:
             fail("modelo do conversor nao encontrado. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
         self.torch = torch
         self.device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        if self.device == "cpu":
+            torch.set_num_threads(max(1, os.cpu_count() or 1))  # usa todos os nucleos: rapido ate em CPU fraca
         self.hps = utils.get_hparams_from_file(str(MODEL_DIR / "config.json"))
         model = SynthesizerTrn(
             len(getattr(self.hps, "symbols", [])),
@@ -197,6 +199,21 @@ def speech_segments(audio: Any, max_sec: float = 10.0, min_sec: float = 1.5) -> 
     segs = [speech[i : i + step] for i in range(0, len(speech), step)]
     segs = [s for s in segs if len(s) >= int(min_sec * SR)]
     return segs or [speech]
+
+
+def pick_base_voice(audio: Any) -> str:
+    """Escolhe a voz base do edge-tts pelo tom da pessoa: voz grave -> Antonio, aguda -> Francisca.
+    O conversor troca o timbre; a melodia da fala vem da voz base, entao o tom parecido soa mais natural."""
+    try:
+        import librosa
+        import numpy as np
+
+        f0 = librosa.yin(audio[: SR * 30], fmin=65, fmax=400, sr=SR, frame_length=2048)
+        voiced = f0[(f0 > 70) & (f0 < 380)]
+        median = float(np.median(voiced)) if len(voiced) else 150.0
+    except Exception:
+        median = 150.0
+    return "pt-BR-FranciscaNeural" if median >= 165 else "pt-BR-AntonioNeural"
 
 
 def voice_dir(name: str) -> Path:
@@ -263,12 +280,14 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
     conv.torch.save(se.cpu(), d / "se.pt")
     sf.write(str(d / "reference.wav"), full, SR)
     quality = "otima" if speech_sec >= GOOD_REF_SEC else "boa"
+    base_voice = pick_base_voice(full)
     profile = {
         "name": name,
         "engine": "openvoice-v2-tone-color",
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "speechSeconds": round(speech_sec, 1),
         "quality": quality,
+        "baseVoice": base_voice,
         "source": source,
         "consent": consent.strip(),
     }

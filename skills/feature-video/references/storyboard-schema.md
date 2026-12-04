@@ -9,9 +9,9 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 | `featureTitle` | string | Título curto da feature (até ~45 caracteres cabem em 1 linha na abertura). |
 | `featureSubtitle` | string | Uma frase dizendo o que a feature entrega. |
 | `appUrl` | string | URL onde o app roda (ex.: `http://localhost:3000`). Aparece na barra do navegador quando a gravação não registra outra. |
-| `voice` | string | `"pt-BR-AntonioNeural"` (padrão) ou `"pt-BR-FranciscaNeural"`. Só vozes `pt-BR-*` são aceitas. |
+| `voice` | string | `"pt-BR-AntonioNeural"` (padrão). Só vozes `pt-BR-*`. **A voz escolhida pelo usuário no seletor (`fv voice`) tem prioridade sobre este campo.** |
 | `voiceRate` | string? | Opcional. Ajuste fino da velocidade no edge-tts (`"+5%"`, `"-4%"`). Deixe ausente na dúvida. |
-| `voiceClone` | string? | Opcional. Nome de uma voz clonada (`fv voice`) para narrar com a voz da pessoa. `"off"` força a voz neural. **Sem o campo, vale o padrão do computador** (`fv voice use <nome>`), então normalmente você não precisa escrever nada. |
+| `voiceClone` | string? | **Normalmente ausente.** A voz é escolhida pelo usuário no seletor (`fv voice`) e vale para todos os vídeos; o campo só força uma voz clonada específica neste vídeo (`"off"` força a voz neural). |
 | `brand` | `{ name?, accent?, accentSecondary? }`? | Opcional. Identidade visual: `name` aparece na abertura; `accent` (hex, ex.: `"#F97316"`) pinta destaques, chips e degradês. Pegue a cor principal do app (CSS/tailwind/tema) quando for óbvia. |
 | `changesSummary` | string[] | De 2 a 5 alterações **reais** tiradas do `git diff`, em linguagem de produto (aparecem como chips na abertura). |
 | `acceptanceCriteria` | `{ id, label }[]` | Todos os critérios. `id` curto (`ca-01`); `label` com até ~70 caracteres (cabe no HUD lateral). |

@@ -122,6 +122,8 @@ export interface TelemetryEvent {
   box: BoundingBox | null;
   /** Padrao 1.35 para erros/toasts/campos pequenos, 1.0 para visao geral. */
   zoomScale?: number;
+  /** Print da tela no momento da prova (tmp/raw/<arquivo>), usado em out/prints. */
+  shot?: string;
 }
 
 export interface UrlMark {

@@ -21,6 +21,7 @@ Homologação, PR, demo para o cliente, evidência para o QA: todo mundo quer **
 | 🎬 **Prova real** | Cada critério é executado no app rodando, com assert antes de marcar ✅. Se falhar, o agente relata o bug em vez de fingir. |
 | 🎓 **Didático** | Capítulo por critério ("Critério 2 de 3"), "O que observar", zoom automático no elemento, cursor visível, checklist ao vivo e legendas palavra por palavra. |
 | 🗣️ **Sua voz** | Grave 30 segundos no navegador e todos os vídeos passam a falar com a sua voz. Clonagem local, nada sai do seu computador. |
+| 📸 **Prints de evidência** | Além do vídeo, uma imagem por critério comprovado, com o critério, a descrição e o elemento destacado, mais uma galeria e um Markdown para colar no PR. |
 | 🎨 **Sua marca** | A cor e o nome do produto pintam o vídeo inteiro. |
 | ⚡ **Um comando** | `go` prepara tudo; `run all` grava, sincroniza e renderiza (e sobe o app local sozinho se ele estiver parado). |
 | 💸 **Grátis** | edge-tts, Playwright, Remotion e OpenVoice. Sem cartão, sem chave, sem limite. |
@@ -45,34 +46,34 @@ Abra o agente na raiz do projeto e peça:
 
 Pronto. Na **primeira vez**, a skill prepara um estúdio isolado em `.feature-video-studio/` (Remotion, Playwright, edge-tts, navegadores; ~500 MB, alguns minutos) e roda um teste de ponta a ponta. Ela **não** mexe nas dependências do seu projeto. Se faltar algo do sistema (Python, bibliotecas do Chromium no Linux), o agente pede sua permissão antes de instalar.
 
-O vídeo sai em `.feature-video-studio/out/feature-demo.mp4` (1080p, 30 fps), com legendas em `out/feature-demo.srt`.
+O vídeo sai em `.feature-video-studio/out/feature-demo.mp4` (1080p, 30 fps), com legendas em `out/feature-demo.srt` e os **prints de cada critério** em `out/prints/` (abra `index.html`; `prints.md` cola direto no PR, no Jira ou no Notion).
 
-## Com a sua voz 🎙️
-
-```text
-/feature-video quero os vídeos com a minha voz
-```
-
-Ou direto no terminal:
+## Escolha a voz (ou use a sua) 🎙️
 
 ```bash
-node .claude/skills/feature-video/scripts/fv.mjs voice setup     # uma vez por computador (~1 GB)
-node .claude/skills/feature-video/scripts/fv.mjs voice record eu  # abre o gravador no navegador
+node .claude/skills/feature-video/scripts/fv.mjs voice
 ```
 
-O gravador mostra um texto para ler por ~30 segundos. Clique em **Clonar esta voz** e pronto: os próximos vídeos saem com a sua voz.
+Abre no navegador o **seletor de voz**:
+
+- **Vozes prontas:** ouça e clique em **Usar** (Antonio, Francisca e as demais vozes pt-BR).
+- **Minhas vozes:** as vozes que você já gravou, prontas para usar.
+- **Gravar minha voz:** leia o texto da tela por ~30 segundos, marque a autorização e clique em **Salvar e usar esta voz**. Na primeira vez o motor de clonagem se instala sozinho.
+
+A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video quero os vídeos com a minha voz`.
 
 - **Como funciona:** o edge-tts fala o roteiro em pt-BR com o tempo exato de cada palavra, e o conversor de timbre do [OpenVoice V2](https://github.com/myshell-ai/OpenVoice) (MIT) troca o timbre pelo seu, **sem mudar a duração**. As legendas continuam perfeitas.
+- **Rápido em qualquer máquina:** o conversor é leve (~30 milhões de parâmetros), roda só na CPU usando todos os núcleos e converte mais rápido que o tempo de fala, mesmo em notebook de 2 núcleos. Cada narração é convertida uma vez e fica em cache.
 - **Privado:** roda na sua CPU. Nada é enviado para a internet depois do download do modelo.
 - **Ética:** clone só a sua voz ou a de quem autorizou. A skill exige esse consentimento.
 
 | Comando `voice` | O que faz |
 |---|---|
-| `voice` | mostra o estado e as vozes |
-| `voice record [nome]` | grava pelo navegador e clona |
+| `voice` | abre o seletor no navegador: ouvir, escolher, gravar |
+| `voice use <antonio\|francisca\|nome>` | troca a voz sem abrir o navegador |
+| `voice status` | mostra a voz atual e as disponíveis |
 | `voice clone <audio> --name <nome> --consent` | clona de um arquivo (wav, mp3, m4a, ogg) |
 | `voice test` | gera uma amostra em `out/voz-<nome>.mp3` |
-| `voice use <nome>` / `voice use off` | troca a voz padrão / volta à voz neural |
 | `voice remove <nome>` | apaga a voz |
 
 ## Experimentar sem projeto próprio
@@ -97,8 +98,9 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 | `node <skill>/scripts/fv.mjs go` | **faz tudo:** prepara o que faltar e gera o vídeo |
 | `node <skill>/scripts/fv.mjs doctor` | diagnóstico completo e próximo passo |
 | `node <skill>/scripts/fv.mjs setup` | instala, repara ou atualiza o estúdio |
-| `node .feature-video-studio/scripts/fv.mjs run all` | tts → gravação → sync → typecheck → render |
-| `node .feature-video-studio/scripts/fv.mjs run <etapa>` | `tts`, `record`, `sync`, `typecheck`, `render`, `studio`, `smoke`, `clean` |
+| `node .feature-video-studio/scripts/fv.mjs run all` | tts → gravação → prints → sync → typecheck → render |
+| `node .feature-video-studio/scripts/fv.mjs run <etapa>` | `tts`, `record`, `prints`, `sync`, `typecheck`, `render`, `studio`, `smoke`, `clean` |
+| `node <skill>/scripts/fv.mjs voice` | seletor de voz no navegador |
 
 ## Como funciona
 

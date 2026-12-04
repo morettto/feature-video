@@ -29,7 +29,7 @@ import {
   type Locator,
   type Page,
 } from "playwright";
-import type { BoundingBox, SceneRecordingMeta, TelemetryAction, TelemetryEvent, UrlMark } from "../src/types";
+import { PROOF_ACTIONS, type BoundingBox, type SceneRecordingMeta, type TelemetryAction, type TelemetryEvent, type UrlMark } from "../src/types";
 
 export const STUDIO_ROOT = path.resolve(__dirname, "..");
 export const RAW_DIR = path.join(STUDIO_ROOT, "tmp", "raw");
@@ -265,6 +265,8 @@ export interface MarkEventOptions {
   holdMs?: number;
   /** Rola o elemento para dentro da tela se estiver fora (padrao true). */
   scrollIntoView?: boolean;
+  /** Tira o print anotado deste evento de prova (padrao true). */
+  print?: boolean;
 }
 
 export class SceneRecorder {
@@ -492,7 +494,21 @@ export class SceneRecorder {
     }
     if (opts.boxFrom) box = (await safeBox(opts.boxFrom)) ?? box;
     const event = this.record(action, label, box, zoomScale);
-    await sleep(opts.holdMs ?? 600);
+    const hold = opts.holdMs ?? 600;
+    if (PROOF_ACTIONS.includes(action) && opts.print !== false && this.page) {
+      // Print da prova (vira imagem anotada em out/prints): tirado depois que a tela assentou.
+      await sleep(Math.min(250, hold));
+      const shot = `${this.sceneId}.proof-${this.events.filter((e) => e.shot).length + 1}.png`;
+      try {
+        await this.page.screenshot({ path: path.join(this.rawDir, shot) });
+        event.shot = shot;
+      } catch {
+        /* print e extra: nunca derruba a gravacao */
+      }
+      await sleep(Math.max(0, hold - 250));
+    } else {
+      await sleep(hold);
+    }
     return event;
   }
 
