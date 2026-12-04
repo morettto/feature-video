@@ -1388,10 +1388,10 @@ async function voiceStudio(ctx, opts = {}) {
 function voiceStatus(ctx) {
   const info = voiceQuick();
   const cur = currentVoice();
-  const builtin = edgeVoices(ctx).find((v) => v.id === cur.id);
+  const builtin = edgeVoices(ctx, { offline: true }).find((v) => v.id === cur.id);
   out("\n/feature-video :: voz");
   out(`  voz dos videos     : ${cur.kind === "clone" ? `clonada "${cur.id}"` : `${builtin?.label ?? cur.id} (${cur.id})`}`);
-  out(`  vozes prontas      : ${edgeVoices(ctx).map((v) => v.label.toLowerCase()).join(", ")}`);
+  out(`  vozes prontas      : ${edgeVoices(ctx, { offline: true }).map((v) => v.label.toLowerCase()).join(", ")}`);
   out(`  vozes clonadas     : ${info.voices?.length ? info.voices.map((v) => v.name).join(", ") : "nenhuma"}`);
   out(`  motor de clonagem  : ${info.deps && info.model ? `pronto (torch ${info.torch})` : "nao instalado (instala sozinho ao gravar a 1a voz)"}`);
   out(`\n  Escolher ou gravar: node ${fvRef(ctx)} voice   (abre no navegador)`);
@@ -1437,7 +1437,12 @@ async function voiceCommand(ctx, rest, opts) {
     case "use":
     case "usar": {
       const want = String(args[0] ?? "").toLowerCase();
-      const builtin = edgeVoices(ctx).find((v) => v.id.toLowerCase() === want || v.label.toLowerCase() === want);
+      // Lista local primeiro (instantaneo); so consulta a internet se o nome nao for conhecido.
+      const builtin =
+        edgeVoices(ctx, { offline: true }).find((v) => v.id.toLowerCase() === want || v.label.toLowerCase() === want) ??
+        (exists(path.join(FV_HOME, "voices", slugName(want), "profile.json"))
+          ? undefined
+          : edgeVoices(ctx).find((v) => v.id.toLowerCase() === want || v.label.toLowerCase() === want));
       if (!want || ["off", "none", "edge", "padrao"].includes(want)) {
         setFvConfig({ voiceClone: null, voice: null });
         out("Voz dos videos: Antonio (padrao).");
@@ -1460,7 +1465,7 @@ async function voiceCommand(ctx, rest, opts) {
     }
     case "test":
     case "preview": {
-      const named = args[0] ? edgeVoices(ctx).find((v) => v.label.toLowerCase() === args[0].toLowerCase()) : null;
+      const named = args[0] ? edgeVoices(ctx, { offline: true }).find((v) => v.label.toLowerCase() === args[0].toLowerCase()) : null;
       const cur = named ? { kind: "builtin", id: named.id } : args[0] ? { kind: "clone", id: slugName(args[0]) } : currentVoice();
       const p = await makePreview(ctx, cur.kind, cur.id);
       if (!p.file) {
