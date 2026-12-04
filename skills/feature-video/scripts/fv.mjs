@@ -30,6 +30,30 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const IS_WIN = process.platform === "win32";
+
+/*
+ * Windows: em alguns PCs a consulta WMI do Python (platform.machine/uname) trava por ~80s,
+ * e torch/aiohttp chamam isso ao importar. Um sitecustomize.py desliga a WMI (o Python cai no
+ * registro/variaveis de ambiente, que respondem na hora). Vale para todo Python que a skill roda.
+ */
+const PYFIX_SRC = "import platform as _p\ntry:\n    _p._wmi = None  # /feature-video: WMI lenta travava import torch por ~80s\nexcept Exception:\n    pass\n";
+function installPyFix() {
+  if (!IS_WIN) return;
+  try {
+    const dir = path.join(process.env.FV_HOME || path.join(os.homedir(), ".feature-video"), "pyfix");
+    const f = path.join(dir, "sitecustomize.py");
+    if (!fs.existsSync(f) || fs.readFileSync(f, "utf8") !== PYFIX_SRC) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(f, PYFIX_SRC);
+    }
+    const cur = (process.env.PYTHONPATH || "").split(path.delimiter).filter(Boolean);
+    if (!cur.includes(dir)) process.env.PYTHONPATH = [dir, ...cur].join(path.delimiter);
+  } catch {
+    /* sem o atalho o Python so fica mais lento nesses PCs */
+  }
+}
+installPyFix();
+const withPyPath = (p) => [p, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATE_FILE = ".fv-state.json";
 const STUDIO_DIRNAME = ".feature-video-studio";
@@ -234,7 +258,7 @@ function pythonRunner(studioDir) {
   const pydeps = path.join(studioDir, ".pydeps");
   if (exists(pydeps)) {
     const sys = findSystemPython();
-    if (sys) return { cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: pydeps }, mode: "pydeps" };
+    if (sys) return { cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: withPyPath(pydeps) }, mode: "pydeps" };
   }
   return null;
 }
@@ -574,7 +598,7 @@ function ensureEdgeTts(ctx) {
   // Alternativa 1: pip do sistema instalando numa pasta local (sem venv)
   const pydeps = path.join(studio, ".pydeps");
   const pipCode = live(sys.cmd, [...sys.args, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "--target", pydeps, "edge-tts"]);
-  if (pipCode === 0 && edgeTtsVersion({ cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: pydeps } })) return { ok: true, mode: "pydeps" };
+  if (pipCode === 0 && edgeTtsVersion({ cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: withPyPath(pydeps) } })) return { ok: true, mode: "pydeps" };
   // Alternativa 2: uv (se existir)
   if (sh("uv", ["--version"]).status === 0) {
     live("uv", ["venv", venvDir, "--python", sys.executable], { cwd: studio });

@@ -30,6 +30,11 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+if sys.platform == "win32":  # WMI lenta em alguns Windows trava platform.machine() (e o import do torch) por ~80s
+    import platform as _platform
+
+    _platform._wmi = None  # type: ignore[attr-defined]
+
 for _stream in (sys.stdout, sys.stderr):
     try:  # consoles do Windows (cp1252) quebram com acentos/simbolos sem isso
         _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]

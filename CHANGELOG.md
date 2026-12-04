@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2
+
+Medido no Windows real (Ryzen 9 5900X, Python 3.14), limitando a CPU a 1 e 2 núcleos com prioridade baixa:
+- **Voz clonada até 16x mais rápida em alguns Windows.** Nesses PCs, a consulta WMI do Python (`platform.machine()`) trava por cerca de 80 s, e o torch e o edge-tts chamam isso ao importar. A skill agora desliga a WMI em todo Python que roda (o Python usa o registro, que responde na hora). Converter 7,5 s de fala: de 88 s para 5,6 s (todos os núcleos) e de 91 s para 10,5 s (1 núcleo).
+- A lista completa de vozes prontas volta a aparecer no seletor nesses PCs (antes estourava o limite de 20 s e mostrava só Antonio e Francisca).
+
 ## 2.1.1
 
 Encontrado no teste de "primeira vez" no Windows (skill instalada do GitHub, voz gravada pelo seletor):
