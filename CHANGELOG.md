@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1
+
+Encontrado no teste de "primeira vez" no Windows (skill instalada do GitHub, voz gravada pelo seletor):
+- O seletor de voz não trava mais: amostras ("Ouvir"), lista de vozes e clonagem rodam em segundo plano, com limite de tempo. Antes, gerar uma amostra podia congelar a página inteira.
+- Amostras usam a mesma biblioteca do edge-tts da narração (sem depender do CLI); FFmpeg com `-nostdin`.
+- Depois de salvar a voz, a página mostra o sucesso e fecha sozinha em 10 s para o agente continuar; o botão de concluir ficou em destaque.
+
 ## 2.1.0
 
 ### Novo
