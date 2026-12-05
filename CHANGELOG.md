@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1
+
+- Corrige a voz natural, que caía sempre na troca de timbre por um erro ao salvar o resultado. No Windows, o torchaudio agora vem do índice de CPU do PyTorch, na versão casada com o torch.
+
 ## 2.2.0
 
 - **Voz natural.** A sua voz clonada agora é falada por um modelo de fala de verdade (Qwen3-TTS 0.6B, Apache-2.0, local e gratuito), com o seu timbre, ritmo e entonação, em vez de só trocar o timbre de uma voz sintética. Instala sozinho na primeira vez (`voice setup` ou no primeiro `run all` com a sua voz).
