@@ -60,6 +60,19 @@ SR = 22050
 MIN_REF_SEC = 8.0
 GOOD_REF_SEC = 25.0
 
+# Voz natural: o Qwen3-TTS (Apache-2.0) fala o texto direto com a voz da pessoa (ritmo e entonacao dela).
+QWEN_REPO = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+QWEN_DIR = Path(os.environ.get("FV_QWEN_DIR") or FV_HOME / "models" / "Qwen3-TTS-12Hz-0.6B-Base")
+# Texto que o seletor de voz pede para ler (igual ao de voice_studio.html): e a transcricao da gravacao.
+READ_SCRIPT = (
+    "Olá! Esta é a minha voz para os vídeos de demonstração. "
+    "Hoje vou mostrar, passo a passo, como a nova funcionalidade foi construída e testada. "
+    "Primeiro, conferimos as validações: campos obrigatórios, mensagens de erro e alertas. "
+    "Depois, seguimos o caminho feliz, com carregamento, confirmação e sucesso na tela. "
+    "Cada critério de aceite aparece comprovado, de verdade, na aplicação rodando. "
+    "Simples, rápido e sem complicação. Vamos começar?"
+)
+
 
 def log(msg: str) -> None:
     print(f"[voz] {msg}", flush=True)
@@ -124,6 +137,37 @@ def fetch_model(force: bool) -> int:
     if not model_ready():
         fail(f"os arquivos do modelo em {MODEL_DIR} parecem incompletos; rode de novo com --force.")
     log("modelo do conversor pronto")
+    return 0
+
+
+def qwen_ready() -> bool:
+    return (QWEN_DIR / "config.json").is_file() and any(QWEN_DIR.glob("*.safetensors"))
+
+
+def fetch_qwen(force: bool) -> int:
+    if qwen_ready() and not force:
+        log(f"modelo de voz natural ja baixado em {QWEN_DIR}")
+        return 0
+    try:
+        from huggingface_hub import snapshot_download
+    except Exception as exc:
+        fail(f"falta o pacote qwen-tts/huggingface_hub ({exc}). Rode: node <skill>/scripts/fv.mjs voice setup")
+    endpoint = os.environ.get("HF_ENDPOINT") or None
+    QWEN_DIR.mkdir(parents=True, exist_ok=True)
+    log(f"baixando o modelo de voz natural ({QWEN_REPO}, ~2 GB, so na primeira vez)...")
+    last: Exception | None = None
+    for attempt in range(3):
+        try:
+            # local_dir: copia real dos arquivos (no Windows o cache com links simbolicos exige admin)
+            snapshot_download(QWEN_REPO, local_dir=str(QWEN_DIR), endpoint=endpoint)
+            last = None
+            break
+        except Exception as exc:
+            last = exc
+            time.sleep(3 * (attempt + 1))
+    if last is not None or not qwen_ready():
+        fail(f"nao consegui baixar {QWEN_REPO} ({last}). Sem acesso ao huggingface.co? Defina HF_ENDPOINT para um espelho.")
+    log("modelo de voz natural pronto")
     return 0
 
 
@@ -256,6 +300,14 @@ def cmd_check() -> int:
         info["deps"] = False
         info["depsError"] = f"{type(exc).__name__}: {exc}"
     info["model"] = model_ready()
+    try:
+        import qwen_tts  # noqa: F401
+
+        info["naturalDeps"] = True
+    except Exception as exc:
+        info["naturalDeps"] = False
+        info["naturalError"] = f"{type(exc).__name__}: {exc}"
+    info["naturalModel"] = qwen_ready()
     info["voices"] = list_voices()
     print(json.dumps(info, ensure_ascii=False))
     return 0
@@ -296,6 +348,8 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
         "source": source,
         "consent": consent.strip(),
     }
+    if "navegador" in source:  # gravada no seletor: a pessoa leu o texto da tela
+        profile["refText"] = READ_SCRIPT
     (d / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
     log(f"voz '{name}' clonada com {speech_sec:.1f}s de fala (qualidade {quality}).")
     if quality != "otima":
@@ -335,6 +389,94 @@ def cmd_convert(name: str, srcs: list[str], dsts: list[str], tau: float) -> int:
     return 0
 
 
+def trim_speech(w: Any, sr: int) -> tuple[Any, float, float]:
+    """Fica so com a fala: tira ruido antes/depois e qualquer som solto apos uma pausa longa no fim.
+    Devolve (audio limpo, inicio da fala, fim da fala) em segundos."""
+    import librosa
+    import numpy as np
+
+    iv = librosa.effects.split(w, top_db=35, frame_length=1024, hop_length=256)
+    if len(iv) == 0:
+        return w, 0.0, len(w) / sr
+    clusters: list[list[tuple[int, int]]] = [[tuple(iv[0])]]
+    for a, b in iv[1:]:
+        if a - clusters[-1][-1][1] > int(0.9 * sr):
+            clusters.append([])
+        clusters[-1].append((int(a), int(b)))
+    main = max(clusters, key=lambda c: sum(b - a for a, b in c))
+    s0, e0 = main[0][0], main[-1][1]
+    strong = librosa.effects.split(w[s0:e0], top_db=26, frame_length=1024, hop_length=256)
+    if len(strong):
+        s0 += int(strong[0][0])  # ruido fraco antes da primeira palavra
+    lead, tail, pad = int(0.06 * sr), int(0.14 * sr), int(0.35 * sr)
+    s = max(0, s0 - lead)
+    e = min(len(w), e0 + tail)
+    y = np.asarray(w[s:e], dtype=np.float32).copy()
+    f = min(int(0.09 * sr), len(y))
+    if f:
+        y[-f:] *= np.linspace(1, 0, f, dtype=np.float32) ** 2
+    fi = min(int(0.01 * sr), len(y))
+    if fi:
+        y[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)
+    y = np.concatenate([y, np.zeros(pad, dtype=np.float32)])
+    return y, (s0 - s) / sr, (e0 - s) / sr
+
+
+def cmd_speak(name: str, jobs_file: str) -> int:
+    """Fala cada texto com a voz da pessoa (Qwen3-TTS). jobs: [{id, text, expectSec, dst}].
+    Escreve <jobs>.result.json com {id: {ok, speechStart, speechEnd, duration}}."""
+    import numpy as np
+    import soundfile as sf
+    import torch
+
+    d = voice_dir(name)
+    prof_path = d / "profile.json"
+    ref = d / "reference.wav"
+    if not prof_path.is_file() or not ref.is_file():
+        fail(f"a voz '{name}' nao existe ou nao tem a gravacao de referencia", 4)
+    if not qwen_ready():
+        fail("o modelo de voz natural nao esta instalado. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
+    from qwen_tts import Qwen3TTSModel
+
+    profile = json.loads(prof_path.read_text(encoding="utf-8"))
+    ref_text = profile.get("refText") or (READ_SCRIPT if "navegador" in str(profile.get("source", "")) else None)
+    jobs = json.loads(Path(jobs_file).read_text(encoding="utf-8"))
+    t0 = time.time()
+    model = Qwen3TTSModel.from_pretrained(str(QWEN_DIR), device_map="cpu" if not torch.cuda.is_available() else "cuda:0",
+                                          dtype=torch.float32 if not torch.cuda.is_available() else torch.bfloat16)
+    if ref_text:
+        prompt = model.create_voice_clone_prompt(ref_audio=str(ref), ref_text=ref_text)
+    else:  # audio enviado sem transcricao: usa so a "impressao" da voz
+        prompt = model.create_voice_clone_prompt(ref_audio=str(ref), x_vector_only_mode=True)
+    log(f"modelo de voz natural carregado em {time.time() - t0:.0f}s")
+    results: dict[str, Any] = {}
+    for job in jobs:
+        jid, text, expect = str(job["id"]), str(job["text"]), float(job.get("expectSec") or 0)
+        best = None
+        for attempt in range(3):
+            t1 = time.time()
+            kw = {}
+            if expect:
+                kw["max_new_tokens"] = int(expect * 12 * 2.4) + 48  # 12 tokens/s: corta fala que dispara
+            wavs, sr = model.generate_voice_clone(text=text, language="Portuguese", voice_clone_prompt=prompt, **kw)
+            y, s0, s1 = trim_speech(np.asarray(wavs[0], dtype=np.float32), sr)
+            speech = s1 - s0
+            ok = not expect or 0.5 * expect <= speech <= 2.0 * expect
+            log(f"{jid}: {speech:.1f}s de fala em {time.time() - t1:.0f}s" + ("" if ok else " (fora do esperado, refazendo)"))
+            if best is None or abs(speech - expect) < abs(best[3] - expect):
+                best = (y, sr, s0, speech)
+            if ok:
+                break
+        y, sr, s0, speech = best
+        good = not expect or 0.5 * expect <= speech <= 2.0 * expect
+        if good:
+            Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
+            sf.write(str(job["dst"]), y, sr)
+        results[jid] = {"ok": good, "speechStart": round(s0, 3), "speechEnd": round(s0 + speech, 3), "duration": round(len(y) / sr, 3)}
+    Path(jobs_file + ".result.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
 def cmd_remove(name: str) -> int:
     import shutil
 
@@ -362,6 +504,11 @@ def main() -> None:
     v.add_argument("--src", action="append", required=True)
     v.add_argument("--dst", action="append", required=True)
     v.add_argument("--tau", type=float, default=0.3)
+    q = sub.add_parser("fetch-natural")
+    q.add_argument("--force", action="store_true")
+    k = sub.add_parser("speak")
+    k.add_argument("--name", required=True)
+    k.add_argument("--jobs", required=True)
     r = sub.add_parser("remove")
     r.add_argument("--name", required=True)
     a = ap.parse_args()
@@ -373,6 +520,10 @@ def main() -> None:
         sys.exit(cmd_create(a.name, a.audio, a.consent, a.source))
     if a.cmd == "convert":
         sys.exit(cmd_convert(a.name, a.src, a.dst, a.tau))
+    if a.cmd == "fetch-natural":
+        sys.exit(fetch_qwen(a.force))
+    if a.cmd == "speak":
+        sys.exit(cmd_speak(a.name, a.jobs))
     if a.cmd == "remove":
         sys.exit(cmd_remove(a.name))
 

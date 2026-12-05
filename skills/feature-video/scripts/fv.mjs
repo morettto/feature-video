@@ -817,6 +817,7 @@ function runTts(ctx, extra) {
       ...mediaEnv(ctx),
       FV_HOME,
       ...(exists(voicePython()) ? { FV_VOICE_PYTHON: voicePython() } : {}),
+      ...(voiceQuick().natural ? { FV_VOICE_NATURAL: "1" } : {}),
       PYTHONIOENCODING: "utf-8",
       PYTHONUTF8: "1",
     },
@@ -916,6 +917,14 @@ async function runAll(ctx, extra, opts) {
   if (!exists(sb)) {
     out("Falta o roteiro .feature-video-studio/tmp/storyboard.json (o agente escreve conforme o SKILL.md).");
     return 1;
+  }
+  // Quem ja usa a propria voz e ainda nao tem a voz natural instalada: instala uma vez (fica muito mais humana).
+  const vq = voiceQuick();
+  const sbJson = readJson(sb) ?? {};
+  const usesClone = sbJson.voiceClone !== undefined ? !!sbJson.voiceClone && !/^(off|none|nenhuma|false|0|edge|edge-tts)$/i.test(String(sbJson.voiceClone)) : currentVoice().kind === "clone";
+  if (usesClone && vq.deps && !vq.natural && !/^(rapida|rapido|fast|openvoice)$/i.test(process.env.FV_VOICE_ENGINE || fvConfig().voiceEngine || "")) {
+    out("\n━━ Instalando a voz natural (uma vez por computador; deixa a sua voz clonada com o seu ritmo e entonacao) ━━");
+    voiceSetup(ctx);
   }
   let app = { ok: true };
   try {
@@ -1021,7 +1030,9 @@ function voiceQuick() {
   const mark = readJson(READY_MARK());
   const modelDir = process.env.FV_OPENVOICE_DIR || path.join(FV_HOME, "models", "openvoice-v2");
   const ready = !!mark && exists(voicePython()) && exists(path.join(modelDir, "checkpoint.pth"));
-  return { deps: ready, model: ready, torch: mark?.torch, voices };
+  const qwenDir = process.env.FV_QWEN_DIR || path.join(FV_HOME, "models", "Qwen3-TTS-12Hz-0.6B-Base");
+  const natural = ready && !!mark?.natural && exists(path.join(qwenDir, "config.json"));
+  return { deps: ready, model: ready, torch: mark?.torch, natural, voices };
 }
 
 function voiceCheck(ctx) {
@@ -1053,7 +1064,7 @@ function voiceSetup(ctx) {
     out(`!! Python 3.9+ nao encontrado. Peca permissao ao usuario e rode: node ${fvRef(ctx)} install-system python`);
     return 3;
   }
-  out("\n[1/3] Ambiente Python de voz");
+  out("\n[1/4] Ambiente Python de voz");
   if (!exists(voicePython())) {
     fs.mkdirSync(FV_HOME, { recursive: true });
     if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
@@ -1065,7 +1076,7 @@ function voiceSetup(ctx) {
   }
   const pip = (args) => live(voicePython(), ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", ...args]);
   pip(["--upgrade", "pip"]);
-  out("\n[2/3] PyTorch (CPU) + librosa (download grande so na 1a vez, ~200 MB a 1 GB)");
+  out("\n[2/4] PyTorch (CPU) + librosa (download grande so na 1a vez, ~200 MB a 1 GB)");
   const hasTorch = sh(voicePython(), ["-c", "import torch"]).status === 0;
   if (!hasTorch) {
     // Linux: a roda CPU e bem menor que a padrao (que traz CUDA). Windows/macOS: o PyPI ja e CPU.
@@ -1081,7 +1092,7 @@ function voiceSetup(ctx) {
     out("!! falhou ao instalar librosa/soundfile. Rode `voice setup` de novo.");
     return 1;
   }
-  out("\n[3/3] Modelo do conversor de timbre (OpenVoice V2, MIT, ~130 MB)");
+  out("\n[3/4] Modelo do conversor de timbre (OpenVoice V2, MIT, ~130 MB)");
   const code = voicePy(ctx, ["fetch-model"]);
   if (code !== 0) return code;
   const info = voiceCheck(ctx);
@@ -1089,8 +1100,20 @@ function voiceSetup(ctx) {
     out(`!! a clonagem ainda nao esta pronta: ${info.depsError ?? "modelo ausente"}`);
     return 1;
   }
-  writeJson(READY_MARK(), { torch: info.torch, at: new Date().toISOString() });
-  out(`\nOK - clonagem de voz pronta (torch ${info.torch}).`);
+  out("\n[4/4] Voz natural (Qwen3-TTS, Apache-2.0: fala o texto com o seu ritmo e entonacao; ~2 GB, so na 1a vez)");
+  let natural = false;
+  const tv = sh(voicePython(), ["-c", "import torch; print(torch.__version__.split('+')[0])"]);
+  const torchVer = tv.status === 0 ? String(tv.stdout).trim() : "";
+  const ta = process.platform === "linux" ? ["--index-url", "https://download.pytorch.org/whl/cpu"] : [];
+  let okDeps = sh(voicePython(), ["-c", "import qwen_tts, torchaudio"]).status === 0;
+  if (!okDeps) {
+    if (pip([torchVer ? `torchaudio==${torchVer}` : "torchaudio", ...ta]) !== 0) pip(["torchaudio"]);
+    okDeps = pip(["qwen-tts"]) === 0 && sh(voicePython(), ["-c", "import qwen_tts, torchaudio"]).status === 0;
+  }
+  if (okDeps && voicePy(ctx, ["fetch-natural"]) === 0) natural = true;
+  if (!natural) out("   !! voz natural indisponivel agora; a skill usa a troca de timbre (mais robotica). Rode `voice setup` de novo depois.");
+  writeJson(READY_MARK(), { torch: info.torch, natural, at: new Date().toISOString() });
+  out(`\nOK - clonagem de voz pronta (torch ${info.torch}${natural ? ", voz natural ativa" : ""}).`);
   out(info.voices.length ? `Vozes: ${info.voices.map((v) => v.name).join(", ")}` : `Proximo passo: node ${fvRef(ctx)} voice   (grava pelo navegador)`);
   return 0;
 }
@@ -1239,12 +1262,25 @@ async function buildPreview(ctx, kind, id) {
   const dir = path.join(FV_HOME, "voices", id);
   const prof = readJson(path.join(dir, "profile.json"));
   if (!prof) return { error: "voz nao encontrada" };
-  const file = path.join(dir, "preview.mp3");
+  const natural = voiceQuick().natural;
+  const file = path.join(dir, natural ? "preview-natural.mp3" : "preview.mp3");
   if (exists(file)) return { file };
   if (!voiceScriptsDir(ctx) || !exists(voicePython())) return { error: "motor de voz nao instalado" };
   const tmp = path.join(FV_HOME, `tmp-preview-${id}`);
   fs.mkdirSync(tmp, { recursive: true });
   try {
+    if (natural) {
+      const jobs = path.join(tmp, "jobs.json");
+      writeJson(jobs, [{ id: "preview", text: PREVIEW_TEXT, expectSec: Math.round(PREVIEW_TEXT.split(/\s+/).length * 0.4), dst: path.join(tmp, "clone.wav") }]);
+      const n = await shAsync(voicePython(), [path.join(voiceScriptsDir(ctx), "voice_clone.py"), "speak", "--name", id, "--jobs", jobs], {
+        env: { ...process.env, FV_HOME, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+        timeout: 900_000,
+      });
+      if (n.status === 0 && exists(path.join(tmp, "clone.wav"))) {
+        const c = await ffmpeg(["-i", path.join(tmp, "clone.wav"), "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", file]);
+        if (c.status === 0) return { file };
+      }
+    }
     let r = await edge(prof.baseVoice || BUILTIN_VOICES[0].id, path.join(tmp, "edge.mp3"));
     if (r.status !== 0) return { error: `o edge-tts falhou: ${firstLine(r.stderr)}` };
     r = await ffmpeg(["-i", path.join(tmp, "edge.mp3"), "-ac", "1", "-ar", "22050", path.join(tmp, "edge.wav")]);

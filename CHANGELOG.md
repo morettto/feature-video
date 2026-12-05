@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0
+
+- **Voz natural.** A sua voz clonada agora é falada por um modelo de fala de verdade (Qwen3-TTS 0.6B, Apache-2.0, local e gratuito), com o seu timbre, ritmo e entonação, em vez de só trocar o timbre de uma voz sintética. Instala sozinho na primeira vez (`voice setup` ou no primeiro `run all` com a sua voz).
+- Fim das frases limpo: a fala é cortada logo depois da última palavra, com final suave; ruídos soltos depois da fala são descartados. Cada cena é conferida pela duração e refeita se sair errada.
+- Se a voz natural falhar numa cena, aquela cena usa a troca de timbre (OpenVoice) e o vídeo sai do mesmo jeito. `FV_VOICE_ENGINE=rapida` força a troca de timbre (mais rápida em PC fraco).
+- Velocidade medida (Ryzen 9 5900X, só CPU): cerca de 1 a 1,5 min por cena de 8 s.
+
 ## 2.1.2
 
 Medido no Windows real (Ryzen 9 5900X, Python 3.14), limitando a CPU a 1 e 2 núcleos com prioridade baixa:

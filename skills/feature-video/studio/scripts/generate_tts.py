@@ -404,6 +404,65 @@ def ffmpeg(args: list[str]) -> None:
     subprocess.run([binary, "-v", "error", "-y", *args], check=True)
 
 
+def natural_wanted() -> bool:
+    """Voz natural (Qwen3-TTS fala o texto com a voz da pessoa) quando instalada; FV_VOICE_ENGINE=rapida
+    usa so a troca de timbre (OpenVoice), mais rapida em PC fraco."""
+    engine = (os.environ.get("FV_VOICE_ENGINE") or fv_config().get("voiceEngine") or "natural").strip().lower()
+    if engine in {"rapida", "rapido", "fast", "openvoice"}:
+        return False
+    return os.environ.get("FV_VOICE_NATURAL") == "1"
+
+
+def map_words(words: list[dict[str, Any]], start: float, end: float) -> list[dict[str, Any]]:
+    """Leva os tempos das palavras (medidos na fala do edge-tts) para a fala natural, proporcionalmente."""
+    if not words:
+        return words
+    a, b = float(words[0]["startMs"]), float(words[-1]["endMs"])
+    span = max(b - a, 1.0)
+    s_ms, e_ms = start * 1000.0, end * 1000.0
+    k = (e_ms - s_ms) / span
+    return [{**w, "startMs": round(s_ms + (float(w["startMs"]) - a) * k, 1), "endMs": round(s_ms + (float(w["endMs"]) - a) * k, 1)} for w in words]
+
+
+def speak_natural(todo: list[dict[str, Any]], name: str, key: str, texts: dict[str, str], py: str) -> list[dict[str, Any]]:
+    """Gera as cenas com a voz natural. Devolve as que nao deram certo (ficam para a troca de timbre)."""
+    work = AUDIO_DIR / "_natural"
+    work.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for r in todo:
+        sid = r["sceneId"]
+        w = r.get("words") or []
+        expect = (float(w[-1]["endMs"]) - float(w[0]["startMs"])) / 1000.0 if w else float(r["durationSec"])
+        jobs.append({"id": sid, "text": texts.get(sid, ""), "expectSec": round(expect, 2), "dst": str(work / f"{sid}.wav")})
+    jobs_file = work / "jobs.json"
+    jobs_file.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+    print(f"[tts] falando {len(todo)} cena(s) com a voz natural '{name}' (local, sem internet; ~1 a 2 min por cena na CPU)...")
+    code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "speak", "--name", name, "--jobs", str(jobs_file)]).returncode
+    try:
+        res = json.loads(Path(str(jobs_file) + ".result.json").read_text(encoding="utf-8")) if code == 0 else {}
+    except Exception:
+        res = {}
+    left: list[dict[str, Any]] = []
+    for r in todo:
+        sid = r["sceneId"]
+        info = res.get(sid) or {}
+        wav = work / f"{sid}.wav"
+        if not info.get("ok") or not wav.exists():
+            left.append(r)
+            continue
+        mp3 = AUDIO_DIR / f"{sid}.mp3"
+        ffmpeg(["-i", str(wav), "-ar", "44100", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", str(mp3)])
+        duration = ffprobe_duration(mp3)
+        words = map_words(r.get("words") or [], float(info["speechStart"]), float(info["speechEnd"]))
+        r.update({"durationSec": round(duration, 3), "words": sanitize_timings(words, duration), "cloneKey": key, "voiceClone": name})
+        (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[tts] {sid}: {duration:.2f}s com a voz natural '{name}'")
+    shutil.rmtree(work, ignore_errors=True)
+    if left:
+        print(f"[tts] {len(left)} cena(s) sem voz natural: usando a troca de timbre nelas.")
+    return left
+
+
 def clone_key(name: str) -> str:
     prof = FV_HOME / "voices" / name / "profile.json"
     try:
@@ -417,9 +476,10 @@ def clone_key(name: str) -> str:
     return f"{name}@{created}"
 
 
-def apply_clone(results: list[dict[str, Any]], name: str | None) -> int:
-    """Troca o timbre das cenas pela voz clonada, mantendo a duracao e os tempos das palavras."""
-    key = clone_key(name) if name else None
+def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str, str] | None = None) -> int:
+    """Narra com a voz clonada: voz natural (Qwen3-TTS) quando instalada, senao troca o timbre (OpenVoice)."""
+    natural = bool(name) and natural_wanted()
+    key = (clone_key(name) + ("#natural" if natural else "")) if name else None
     todo: list[dict[str, Any]] = []
     for r in results:
         sid = r["sceneId"]
@@ -428,6 +488,8 @@ def apply_clone(results: list[dict[str, Any]], name: str | None) -> int:
             continue
         if not r.get("cloneKey") or not edge.exists():
             shutil.copyfile(mp3, edge)  # o mp3 atual e a fala original do edge-tts
+            r["edgeWords"] = r.get("words") or []
+        r["words"] = list(r.get("edgeWords") or r.get("words") or [])  # tempos da fala original
         if key is None:
             shutil.copyfile(edge, mp3)
             r.pop("cloneKey", None)
@@ -450,6 +512,11 @@ def apply_clone(results: list[dict[str, Any]], name: str | None) -> int:
             file=sys.stderr,
         )
         return 3
+    if natural:
+        todo = speak_natural(todo, name, key, texts or {}, py)
+        if not todo:
+            return 0
+        key = clone_key(name)
     work = AUDIO_DIR / "_clone"
     work.mkdir(parents=True, exist_ok=True)
     args: list[str] = []
@@ -524,7 +591,8 @@ async def run(args: argparse.Namespace) -> int:
         if hint:
             print(f"[tts] Dica: {hint}", file=sys.stderr)
         return 1
-    code = apply_clone(results, clone)
+    texts = {str(sc["id"]): " ".join(str(sc["narration"]).split()) for sc in scenes}
+    code = apply_clone(results, clone, texts)
     if code != 0:
         return code
     total = sum(float(r["durationSec"]) for r in results)
