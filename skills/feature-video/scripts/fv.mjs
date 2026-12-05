@@ -1104,7 +1104,7 @@ function voiceSetup(ctx) {
   let natural = false;
   const tv = sh(voicePython(), ["-c", "import torch; print(torch.__version__.split('+')[0])"]);
   const torchVer = tv.status === 0 ? String(tv.stdout).trim() : "";
-  const ta = process.platform === "linux" ? ["--index-url", "https://download.pytorch.org/whl/cpu"] : [];
+  const ta = process.platform === "darwin" ? [] : ["--index-url", "https://download.pytorch.org/whl/cpu"]; // tem a versao casada com o torch
   let okDeps = sh(voicePython(), ["-c", "import qwen_tts, torchaudio"]).status === 0;
   if (!okDeps) {
     if (pip([torchVer ? `torchaudio==${torchVer}` : "torchaudio", ...ta]) !== 0) pip(["torchaudio"]);

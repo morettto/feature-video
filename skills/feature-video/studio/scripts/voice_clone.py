@@ -461,18 +461,18 @@ def cmd_speak(name: str, jobs_file: str) -> int:
             wavs, sr = model.generate_voice_clone(text=text, language="Portuguese", voice_clone_prompt=prompt, **kw)
             y, s0, s1 = trim_speech(np.asarray(wavs[0], dtype=np.float32), sr)
             speech = s1 - s0
-            ok = not expect or 0.5 * expect <= speech <= 2.0 * expect
+            ok = bool(not expect or 0.5 * expect <= speech <= 2.0 * expect)
             log(f"{jid}: {speech:.1f}s de fala em {time.time() - t1:.0f}s" + ("" if ok else " (fora do esperado, refazendo)"))
             if best is None or abs(speech - expect) < abs(best[3] - expect):
                 best = (y, sr, s0, speech)
             if ok:
                 break
         y, sr, s0, speech = best
-        good = not expect or 0.5 * expect <= speech <= 2.0 * expect
+        good = bool(not expect or 0.5 * expect <= speech <= 2.0 * expect)
         if good:
             Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
             sf.write(str(job["dst"]), y, sr)
-        results[jid] = {"ok": good, "speechStart": round(s0, 3), "speechEnd": round(s0 + speech, 3), "duration": round(len(y) / sr, 3)}
+        results[jid] = {"ok": good, "speechStart": round(float(s0), 3), "speechEnd": round(float(s0 + speech), 3), "duration": round(len(y) / sr, 3)}
     Path(jobs_file + ".result.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return 0
 
