@@ -303,15 +303,39 @@ def speech_bounds(a: Any, sr: int) -> tuple[float, float]:
     return idx[0] * hop / sr, (idx[-1] + 1) * hop / sr
 
 
+_UN = "zero um dois tres quatro cinco seis sete oito nove dez onze doze treze catorze quinze dezesseis dezessete dezoito dezenove".split()
+_DEZ = "_ _ vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split()
+_CEM = "_ cento duzentos trezentos quatrocentos quinhentos seiscentos setecentos oitocentos novecentos".split()
+
+
+def num_pt(n: int) -> str:
+    """Numero por extenso (0 a 999 999), sem acento: o Whisper escreve '10%' e o roteiro 'dez por cento'."""
+    if n < 20:
+        return _UN[n]
+    if n < 100:
+        return _DEZ[n // 10] + ("" if n % 10 == 0 else " e " + _UN[n % 10])
+    if n < 1000:
+        return "cem" if n == 100 else _CEM[n // 100] + ("" if n % 100 == 0 else " e " + num_pt(n % 100))
+    mil = "mil" if n // 1000 == 1 else num_pt(n // 1000) + " mil"
+    return mil + ("" if n % 1000 == 0 else " e " + num_pt(n % 1000))
+
+
+def spell_numbers(t: str) -> str:
+    t = re.sub(r"(\d+)\s*%", lambda m: m.group(1) + " por cento", t)
+    return re.sub(r"\d{1,6}", lambda m: num_pt(int(m.group())), t)
+
+
 def norm(t: str, accents: bool = True) -> str:
-    t = t.lower()
+    t = spell_numbers(t.lower())
     if not accents:
         t = "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
     return " ".join(re.sub(r"[^\w\s]", " ", t).split())
 
 
 def cer(ref: str, hyp: str) -> float:
-    a, b = norm(ref), norm(hyp)
+    # numeros viram extenso sem acento nos dois lados ("tres" = "três" so nos numeros)
+    fix = lambda t: re.sub(r"\b(tr[eê]s|tr[eê]z[eê]ntos)\b", lambda m: m.group().replace("ê", "e"), norm(t))
+    a, b = fix(ref), fix(hyp)
     if not a:
         return 0.0
     prev = list(range(len(b) + 1))

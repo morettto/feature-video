@@ -1367,7 +1367,7 @@ function voiceStatus(opts = {}) {
   const info = voiceQuick();
   const cur = currentVoice();
   if (opts.json) {
-    out(JSON.stringify({ chosen: voiceChosen(), current: cur, label: voiceLabel(cur), cloneReady: info.ready, clones: info.voices.map((v) => v.name) }));
+    out(JSON.stringify({ chosen: voiceChosen(), current: cur, label: voiceLabel(cur), cloneReady: info.ready, clones: info.voices.map((v) => v.name), builtins: edgeVoices().map((v) => ({ id: v.label.toLowerCase(), label: v.label, desc: v.desc })) }));
     return 0;
   }
   out("\n/feature-video :: voz");

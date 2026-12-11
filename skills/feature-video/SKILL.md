@@ -10,7 +10,7 @@ Pedido do usuário (se vier vazio, use a mensagem que acionou a skill): $ARGUMEN
 
 **Entrega:** `.feature-video-studio/out/feature-demo.mp4` (1920x1080, 30fps, H.264 CRF 15 + AAC 192k) na raiz do projeto: abertura, um capítulo por critério de aceite gravado no app real e encerramento com todos "Validado". Junto: `out/feature-demo.srt` e `out/prints/` (um print anotado por prova, `index.html` e `prints.md` para o PR).
 
-**Fluxo inteiro:** Passo 1 (voz) e Passo 2 (ambiente) em paralelo → Passo 3 (critérios, rápido) → Passo 4 (roteiro + script de gravação) → `run all`. Nada além disso.
+**Fluxo inteiro:** Passo 1 (perguntar a voz e esperar a escolha) → Passo 2 (ambiente) → Passo 3 (critérios, rápido) → Passo 4 (roteiro + script de gravação) → `run all`. Nada além disso.
 
 ## Regras
 
@@ -26,18 +26,24 @@ Pedido do usuário (se vier vazio, use a mensagem que acionou a skill): $ARGUMEN
 - `FVS` = `.feature-video-studio/scripts/fv.mjs` (existe depois do primeiro `go`).
 - Rode tudo a partir da raiz do repositório do app. Funciona igual em Windows, Linux e macOS.
 
-## Passo 1: voz (sempre primeiro)
+## Passo 1: voz (sempre primeiro, e esperar a resposta)
 
-Rode `node "<FV>" voice status --json`.
+Antes de qualquer outra coisa (nada de setup, git ou roteiro antes da escolha):
 
-- `"chosen": true` → a voz já foi escolhida antes (`label` diz qual). Siga, e cite a voz em uma linha ("Vou narrar com a sua voz clonada 'moretto'").
-- `"chosen": false` → **pergunte ao usuário antes de qualquer outra coisa** (use a ferramenta de pergunta se houver), com as opções: **"Minha voz (gravar agora, ~30 s)"**, uma opção por voz clonada que já existir (`clones`), **"Antonio (masculina)"** e **"Francisca (feminina)"**.
-  - Voz pronta ou clonada existente: `node "<FV>" voice use <antonio|francisca|nome>`.
-  - "Minha voz": rode `node "<FV>" voice record` **em segundo plano** (o comando fica aberto até o usuário clicar em "Pronto"). Ele abre o estúdio de voz no navegador e imprime `VOICE_URL: http://localhost:...`: mande essa URL ao usuário em uma linha ("Abri o estúdio de voz: leia o texto da tela e clique em Salvar"), caso o navegador não tenha aberto sozinho. Na primeira vez a página instala sozinha o motor de voz certo para o hardware (sem conta nem login, uma vez por computador: ~2 GB em notebook comum, ~5 GB a 8 GB em PC com GPU NVIDIA ou CPU forte). Continue os Passos 2 a 4 enquanto ele grava; antes do `run all`, espere o comando terminar e confira `voice status --json` (`chosen: true`).
-- Pedido para trocar de voz a qualquer momento: `node "<FV>" voice` (mesmo estúdio) ou `voice use <nome>`.
+1. Rode `node "<FV>" voice status --json`. Ele devolve `current`/`label` (a voz usada da última vez), `clones` (vozes gravadas pelo usuário) e `builtins` (vozes prontas).
+2. **Pergunte ao usuário qual voz usar** (use a ferramenta de pergunta se houver) e **espere a resposta**. Opções, nesta ordem:
+   - uma por voz gravada em `clones` ("Minha voz 'moretto'"), marcando a usada da última vez como recomendada;
+   - **"Gravar uma voz nova (~30 s)"**;
+   - **"Antonio (masculina)"** e **"Francisca (feminina)"** (e as demais de `builtins` se o usuário pedir outras).
+3. Aplique a escolha:
+   - Voz gravada ou pronta: `node "<FV>" voice use <nome|antonio|francisca>`.
+   - "Gravar uma voz nova": rode `node "<FV>" voice record` em segundo plano. Ele abre o estúdio de voz no navegador e imprime `VOICE_URL: http://localhost:...`; mande a URL em uma linha ("Abri o estúdio de voz: leia o texto da tela e clique em Salvar e usar esta voz; depois, em Pronto"). Na primeira vez a página instala sozinha o motor de voz certo para o hardware (sem conta nem login). **Espere o comando terminar** (o usuário clica em "Pronto") e confira `voice status --json` (`chosen: true`, voz nova em `current`).
+4. Confirme em uma linha a voz escolhida e só então siga para o Passo 2.
+
+- Trocar de voz depois: `node "<FV>" voice` (mesmo estúdio) ou `voice use <nome>`.
 - Arquivo de áudio fornecido pelo usuário: confirme que a voz é dele (ou autorizada) e rode `node "<FV>" voice clone "<arquivo>" --name <nome> --consent`.
 
-## Passo 2: ambiente (em paralelo com o Passo 1)
+## Passo 2: ambiente
 
 Rode `node "<FV>" go`. Ele prepara o que faltar (só a primeira execução no projeto demora: npm, Chromium, edge-tts) e termina com `ESTUDIO PRONTO` ou com o próximo passo:
 
