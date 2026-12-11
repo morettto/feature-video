@@ -235,6 +235,40 @@ def align_with_narration(words: list[dict[str, Any]], narration: str) -> list[di
     return out
 
 
+def align_measured(measured: list[dict[str, Any]], narration: str) -> list[dict[str, Any]]:
+    """Cada palavra do ROTEIRO (com acentos e pontuacao) recebe o tempo MEDIDO na fala.
+    Casa as palavras do roteiro com as ouvidas pelo Whisper (difflib, sem acento/pontuacao);
+    trechos que nao casam dividem o tempo do trecho ouvido correspondente pelo tamanho das palavras."""
+    import difflib
+
+    tokens = [t for t in narration.split() if norm(t)]
+    if not tokens or not measured:
+        return []
+    key = lambda t: unicodedata.normalize("NFKD", norm(t)).encode("ascii", "ignore").decode()
+    heard = [w for w in measured if key(str(w["word"]))]
+    a, b = [key(t) for t in tokens], [key(str(w["word"])) for w in heard]
+    times: list[tuple[float, float] | None] = [None] * len(tokens)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                times[i1 + k] = (float(heard[j1 + k]["startMs"]), float(heard[j1 + k]["endMs"]))
+        elif tag == "replace":
+            t0, t1 = float(heard[j1]["startMs"]), float(heard[j2 - 1]["endMs"])
+            weights = [len(a[i]) + 1 for i in range(i1, i2)]
+            cur = t0
+            for k, wgt in enumerate(weights):
+                dur = (t1 - t0) * wgt / sum(weights)
+                times[i1 + k] = (cur, cur + dur * 0.95)
+                cur += dur
+    # palavras do roteiro que o Whisper nao ouviu: entre as vizinhas
+    for i, tm in enumerate(times):
+        if tm is None:
+            prev = next((times[k][1] for k in range(i - 1, -1, -1) if times[k]), float(heard[0]["startMs"]))
+            nxt = next((times[k][0] for k in range(i + 1, len(times)) if times[k]), float(heard[-1]["endMs"]))
+            times[i] = (prev, max(prev, nxt))
+    return [{"word": t, "startMs": round(s0, 1), "endMs": round(max(s0, e0), 1)} for t, (s0, e0) in zip(tokens, times)]
+
+
 def fallback_words(narration: str, duration_sec: float) -> list[dict[str, Any]]:
     """Distribui as palavras proporcionalmente ao tamanho ao longo do audio (legendas nunca quebram)."""
     tokens = narration.split()
@@ -416,7 +450,7 @@ def clone_key(name: str) -> str:
             f"[tts] ERRO: a voz clonada '{name}' nao existe neste computador. "
             "Rode `node <skill>/scripts/fv.mjs voice` para gravar ou escolher outra voz."
         )
-    return f"{name}@{created}#onnx"
+    return f"{name}@{created}#{os.environ.get('FV_VOICE_ENGINE') or 'pocket'}"
 
 
 def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str, str]) -> int:
@@ -460,7 +494,7 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
         jobs.append({"id": r["sceneId"], "text": texts.get(r["sceneId"], ""), "expectSec": round(expect, 2), "dst": str(work / f"{r['sceneId']}.wav")})
     jobs_file = work / "jobs.json"
     jobs_file.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
-    print(f"[tts] falando {len(todo)} cena(s) com a voz clonada '{name}' (local, leve)...")
+    print(f"[tts] falando {len(todo)} cena(s) com a voz clonada '{name}' (local, cada cena conferida)...")
     code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "speak", "--name", name, "--jobs", str(jobs_file)]).returncode
     try:
         res = json.loads(Path(str(jobs_file) + ".result.json").read_text(encoding="utf-8")) if code == 0 else {}
@@ -477,7 +511,14 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
         mp3 = AUDIO_DIR / f"{sid}.mp3"
         ffmpeg(["-i", str(work / f"{sid}.wav"), "-ar", "48000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "192k", str(mp3)])
         duration = ffprobe_duration(mp3)
-        words = map_words(r.get("words") or [], float(info["speechStart"]), float(info["speechEnd"]))
+        measured = info.get("words") or []
+        words = align_measured(measured, texts.get(sid, "")) if measured else []
+        if words:
+            # tempos MEDIDOS (Whisper) na fala clonada, com o texto exato do roteiro (acentos e pontuacao)
+            r["wordsTiming"] = "medido"
+        else:
+            words = map_words(r.get("words") or [], float(info["speechStart"]), float(info["speechEnd"]))
+            r["wordsTiming"] = "estimado"
         r.update({"durationSec": round(duration, 3), "words": sanitize_timings(words, duration), "cloneKey": key, "voiceClone": name})
         (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[tts] {sid}: {duration:.2f}s com a voz clonada '{name}'")

@@ -10,7 +10,7 @@ Com a sua voz, se você quiser. 100% gratuito. Nenhuma chave de API.
 
 </div>
 
-> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local, light and login-free: Pocket TTS in ONNX speaks the script in your voice, faster than real time on 2 CPU cores), and renders a polished, didactic MP4 with Remotion, proving every acceptance criterion. One command, any OS, sets itself up.
+> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local and login-free, engine picked by hardware: OmniVoice on a GPU or strong CPU, Pocket TTS on weak laptops; every scene checked by Whisper and captions timed on the final voice), and renders a polished, didactic MP4 with Remotion, proving every acceptance criterion. One command, any OS, sets itself up.
 
 ## Por que
 
@@ -24,7 +24,7 @@ Homologação, PR, demo para o cliente, evidência para o QA: todo mundo quer **
 | 📸 **Prints de evidência** | Além do vídeo, uma imagem por critério comprovado, com o critério, a descrição e o elemento destacado, mais uma galeria e um Markdown para colar no PR. |
 | 🎨 **Sua marca** | A cor e o nome do produto pintam o vídeo inteiro. |
 | ⚡ **Rápido** | `go` prepara tudo; `run all` narra e grava ao mesmo tempo, sincroniza e renderiza em Full HD (e sobe o app local sozinho se ele estiver parado). |
-| 💸 **Grátis** | edge-tts, Playwright, Remotion e Pocket TTS. Sem cartão, sem chave de API. |
+| 💸 **Grátis** | edge-tts, Playwright, Remotion, OmniVoice, Pocket TTS e Whisper. Sem cartão, sem chave de API, sem login. |
 
 ## Instalar
 
@@ -62,9 +62,16 @@ Abre no navegador o **seletor de voz**:
 
 A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video quero os vídeos com a minha voz`.
 
-- **Como funciona:** o [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (Kyutai, ~100M parâmetros), na [exportação ONNX int8](https://huggingface.co/KevinAHM/pocket-tts-onnx), fala o roteiro direto com a sua voz: timbre, ritmo e entonação. Uma frase por vez, com o silêncio do fim cortado e pausa natural entre frases; frase que sai com pausa estranha é refeita. A impressão da sua voz é calculada uma vez e todas as cenas usam a mesma, com semente fixa: a voz não muda de cena para cena nem de vídeo para vídeo. Se algo falhar, o vídeo **não** sai com outra voz.
-- **Leve e sem login:** ~250 MB no total (onnxruntime + modelo de 165 MB, versão fixa e conferida por sha256), 2 núcleos de CPU, sem torch, sem GPU, sem conta em lugar nenhum. Medido: 8 s de fala gerados em 3,5 s.
-- **Acentos:** o texto vai com acentuação para o modelo ("calção" e "calcão" viram sons diferentes) e as legendas usam o texto original.
+- **Motor escolhido pelo hardware, sem você ver nada:**
+  | Computador | Motor | Fidelidade à voz | Vídeo de 30 s (medido) |
+  |---|---|---|---|
+  | GPU NVIDIA (≥4 GB) ou CPU com ≥16 threads e ≥16 GB | [OmniVoice](https://github.com/k2-fsa/OmniVoice) (k2-fsa, Apache-2.0) | praticamente igual à real | 2min56 do zero (GTX 1660 Super) |
+  | Notebook comum ou fraco | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) em [ONNX](https://huggingface.co/KevinAHM/pocket-tts-onnx) (Kyutai, CC-BY-4.0) | timbre parecido | 5min18 do zero com só 4 threads |
+  Forçar: `voice engine <omni|pocket|auto>`.
+- **Mesma voz sempre:** a referência é a transcrição exata do que você disse (Whisper large-v3-turbo), fixada uma vez; todas as cenas usam a mesma, com semente fixa.
+- **Conferida, inclusive acentos:** cada cena (no motor leve, cada frase) é transcrita pelo Whisper e comparada letra a letra com o roteiro, com acento ("calção" não passa por "calcão"). Se não bater, é refeita. Se a voz falhar, o vídeo **não** sai com outra voz.
+- **Legenda colada na voz:** o tempo de cada palavra da legenda é medido na fala final da sua voz, com o texto exato do roteiro.
+- **Medido como os grandes:** protocolo Seed-TTS-Eval (o mesmo do relatório da Fish Audio S2 e do benchmark Higgs-Multilingual), verificador de locutor WavLM-large. A narração do vídeo no motor fiel, contra um trecho da voz real que o modelo nunca ouviu, ficou em 0,756, acima de 0,673 (outro trecho real da mesma pessoa), com o tom a 0,4 semitom do real e 0% de erro de acento. Detalhes em `CHANGELOG.md`.
 - **Privado:** roda na sua CPU. Nada é enviado para a internet depois do download do modelo.
 - **Ética:** clone só a sua voz ou a de quem autorizou. A skill exige esse consentimento.
 
@@ -106,7 +113,7 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 ## Como funciona
 
 1. **Roteiro:** o agente lê o `git diff`, cruza com os critérios de aceite e escreve `storyboard.json`, com capítulos, narração, "o que observar" e a cor da marca.
-2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o Pocket TTS fala cada cena localmente e as legendas seguem os tempos medidos.
+2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o motor do seu hardware fala cada cena localmente, o Whisper confere a fala e mede o tempo de cada palavra da legenda.
 3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, captura a tela em 1920x1080 direto do Chromium e registra a posição exata de cada elemento. Roda ao mesmo tempo que a narração.
 4. **Sincronização:** a duração vem do áudio; o vídeo vira 30 fps constantes e acelera ou desacelera para casar com a fala.
 5. **Render:** o Remotion monta abertura → capítulos → encerramento, com zoom no elemento, checklist ✅, legendas e transições.
@@ -120,6 +127,6 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 ## Licenças
 
 - Código desta skill: MIT.
-- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (voz clonada, baixado na primeira vez): código MIT, pesos CC-BY-4.0, © Kyutai. Exportação ONNX: [KevinAHM/pocket-tts-onnx](https://huggingface.co/KevinAHM/pocket-tts-onnx) (CC-BY-4.0); `studio/scripts/pocket_onnx.py` é adaptado do código dela.
+- [OmniVoice](https://github.com/k2-fsa/OmniVoice) (voz fiel): Apache-2.0, © Xiaomi / k2-fsa. [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (voz leve): código MIT, pesos CC-BY-4.0, © Kyutai; exportação ONNX [KevinAHM/pocket-tts-onnx](https://huggingface.co/KevinAHM/pocket-tts-onnx) (CC-BY-4.0), `studio/scripts/pocket_onnx.py` adaptado dela. [Whisper large-v3-turbo](https://github.com/openai/whisper) (conferência e legendas): MIT, © OpenAI. Todos baixados na primeira vez.
 - [Remotion](https://www.remotion.dev/docs/license/pricing): gratuito para pessoas físicas e empresas com até 3 pessoas; acima disso exige licença de empresa.
 - edge-tts usa o serviço de leitura em voz alta do Microsoft Edge.

@@ -13,7 +13,7 @@
  *   node fv.mjs run all                  video inteiro: (narracao + gravacao em paralelo) -> prints -> sync -> render
  *   node fv.mjs run <tts|record|prints|sync|typecheck|render|studio|smoke|clean> [-- args]
  *   node fv.mjs voice [setup|record|clone|use|status|test|remove]
- *                                        voz dos videos; a do usuario e clonada 100% local (Pocket TTS, leve)
+ *                                        voz dos videos; a do usuario e clonada 100% local (OmniVoice, conferida)
  *   node fv.mjs demo <pasta>             cria um projeto de exemplo (git + feature) para testar a skill
  *   node fv.mjs info                     caminhos e estado (JSON)
  *
@@ -758,7 +758,7 @@ async function runTts(ctx, extra) {
       ...runner.env,
       ...mediaEnv(ctx),
       FV_HOME,
-      ...(voiceQuick().deps ? { FV_VOICE_PYTHON: voicePython() } : {}),
+      ...(voiceQuick().deps ? { FV_VOICE_PYTHON: voicePython(), FV_VOICE_ENGINE: voiceQuick().engine } : {}),
       PYTHONIOENCODING: "utf-8",
       PYTHONUTF8: "1",
     },
@@ -865,7 +865,8 @@ function voiceGate(ctx) {
     out("STATUS: NEEDS_VOICE");
     return 4;
   }
-  if (!info.ready) {
+  if (!info.ready || info.engine !== pickVoiceEngine().engine) {
+    if (info.ready && exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
     const code = voiceSetup(ctx);
     if (code !== 0) {
       out(`\nA voz clonada ainda nao esta pronta: rode node ${fv} voice setup e veja a mensagem.`);
@@ -957,11 +958,11 @@ async function run(ctx, stepName, extra, opts) {
 }
 
 /* ------------------------------------------------------------------ */
-/* voz clonada (Pocket TTS em ONNX: local, leve, gratuito, sem login)  */
+/* voz clonada (OmniVoice: local, gratuito, sem login, conferida)     */
 /* ------------------------------------------------------------------ */
 
 const FV_HOME = process.env.FV_HOME || path.join(os.homedir(), ".feature-video");
-const VOICE_VENV = path.join(FV_HOME, "voice-onnx");
+const VOICE_VENV = path.join(FV_HOME, "voice-v3");
 const voicePython = () => (IS_WIN ? path.join(VOICE_VENV, "Scripts", "python.exe") : path.join(VOICE_VENV, "bin", "python"));
 const fvConfigPath = () => path.join(FV_HOME, "config.json");
 const fvConfig = () => readJson(fvConfigPath()) ?? {};
@@ -973,7 +974,7 @@ function setFvConfig(patch) {
 const chooseVoice = (patch) => setFvConfig({ ...patch, voiceChosenAt: new Date().toISOString() });
 /** O usuario ja escolheu a voz alguma vez? (sem isso o video NAO e gerado: a skill pergunta antes) */
 const voiceChosen = () => !!(fvConfig().voiceChosenAt || fvConfig().voiceClone);
-const voiceEnv = () => ({ ...process.env, FV_HOME, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" });
+const voiceEnv = () => ({ ...process.env, FV_HOME, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", ...(readJson(path.join(FV_HOME, "voice-ready.json"))?.engine ? { FV_VOICE_ENGINE: readJson(path.join(FV_HOME, "voice-ready.json")).engine } : {}) });
 
 /** Pasta com voice_clone.py + voice_studio.html (skill primeiro, copia do estudio como plano B). */
 function voiceScriptsDir(ctx) {
@@ -996,8 +997,8 @@ function voiceQuick() {
     }
   }
   const mark = readJson(READY_MARK());
-  const ready = !!mark && mark.engine === "onnx" && exists(voicePython());
-  return { deps: ready, ready, voices };
+  const ready = !!mark && ["omni", "pocket"].includes(mark.engine) && exists(voicePython());
+  return { deps: ready, ready, engine: mark?.engine ?? null, gpu: !!mark?.gpu, voices };
 }
 
 function voiceScript(ctx) {
@@ -1008,14 +1009,17 @@ function voicePy(ctx, args, opts = {}) {
   return live(voicePython(), [voiceScript(ctx), ...args], { env: voiceEnv(), ...opts });
 }
 
-/** Restos de motores antigos (OpenVoice, Qwen, torch: ~3 GB): caches da propria skill, nunca as vozes gravadas. */
+/** Restos de motores antigos (OpenVoice, Qwen, Pocket): caches da propria skill, nunca as vozes gravadas. */
 function removeOldVoiceEngine() {
   const models = path.join(FV_HOME, "models");
   const old = [
     path.join(FV_HOME, "voice-venv"),
     path.join(FV_HOME, "voice-pocket"),
+    path.join(FV_HOME, "voice-onnx"),
+    path.join(FV_HOME, "voice-omni"),
     path.join(FV_HOME, "voice-setup.log"),
     path.join(FV_HOME, "voice-pocket-setup.log"),
+    path.join(FV_HOME, "voice-onnx-setup.log"),
     ...(exists(models) ? fs.readdirSync(models).filter((n) => /^(openvoice|Qwen3)/i.test(n)).map((n) => path.join(models, n)) : []),
   ];
   const found = old.filter(exists);
@@ -1024,7 +1028,30 @@ function removeOldVoiceEngine() {
   out(`   removido o motor de voz antigo (OpenVoice/Qwen): ${found.map((p) => path.basename(p)).join(", ")}`);
 }
 
-/** Instala o motor de voz (uma vez por computador, ~250 MB no total, sem conta nem login). */
+/** VRAM da placa NVIDIA em MB (0 = sem NVIDIA). */
+function nvidiaVramMb() {
+  if (process.platform === "darwin") return 0;
+  const r = sh("nvidia-smi", ["--query-gpu=memory.total", "--format=csv,noheader,nounits"], { timeout: 10_000 });
+  return r.status === 0 ? Math.max(0, ...String(r.stdout).split(/\r?\n/).map(Number).filter((n) => n > 0)) : 0;
+}
+
+/**
+ * Motor da voz clonada pelo hardware (o usuario nao precisa saber):
+ *   omni   (OmniVoice, voz praticamente igual): GPU NVIDIA >= 4 GB, ou CPU >= 16 threads com >= 16 GB de RAM
+ *   pocket (Pocket TTS, leve, qualquer notebook): o resto
+ * FV_VOICE_ENGINE ou `voice engine <omni|pocket>` forcam.
+ */
+function pickVoiceEngine() {
+  const forced = (process.env.FV_VOICE_ENGINE || fvConfig().voiceEngine || "").toLowerCase();
+  const vram = process.env.FV_VOICE_DEVICE === "cpu" ? 0 : nvidiaVramMb();
+  const threads = os.cpus().length;
+  const ramGb = os.totalmem() / 1024 ** 3;
+  const auto = vram >= 4000 || (threads >= 16 && ramGb >= 15.5) ? "omni" : "pocket";
+  const engine = ["omni", "pocket"].includes(forced) ? forced : auto;
+  return { engine, gpu: engine === "omni" && vram >= 4000, vram, threads, ramGb: Math.round(ramGb), forced: engine === forced };
+}
+
+/** Instala o motor de voz do nivel deste computador (uma vez, sem conta nem login). */
 function voiceSetup(ctx) {
   out("\n/feature-video :: preparando a voz clonada (uma vez por computador, serve para todos os projetos)");
   if (!voiceScriptsDir(ctx)) {
@@ -1032,11 +1059,14 @@ function voiceSetup(ctx) {
     return 1;
   }
   const sys = findSystemPython();
-  if (!sys) {
-    out(`!! precisa do Python 3.9+. Peca permissao ao usuario e rode: node ${fvRef(ctx)} install-system python`);
+  if (!sys || Number(sys.version.split(".")[1]) < 10) {
+    out(`!! a voz precisa do Python 3.10+. Peca permissao ao usuario e rode: node ${fvRef(ctx)} install-system python`);
     return 3;
   }
-  out("\n[1/2] Ambiente Python da voz (onnxruntime, ~80 MB)");
+  const hw = pickVoiceEngine();
+  const label = hw.engine === "omni" ? `fiel (OmniVoice, ${hw.gpu ? `GPU NVIDIA ${Math.round(hw.vram / 1024)} GB` : `CPU ${hw.threads} threads`})` : `leve (Pocket TTS, CPU ${hw.threads} threads, ${hw.ramGb} GB)`;
+  out(`  hardware: ${hw.threads} threads, ${hw.ramGb} GB de RAM${hw.vram ? `, NVIDIA ${Math.round(hw.vram / 1024)} GB` : ""}  ->  motor ${label}${hw.forced ? " (escolhido)" : ""}`);
+  out(`\n[1/2] Ambiente Python da voz`);
   if (!exists(voicePython())) {
     fs.mkdirSync(FV_HOME, { recursive: true });
     if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
@@ -1046,19 +1076,35 @@ function voiceSetup(ctx) {
       return 3;
     }
   }
-  if (sh(voicePython(), ["-c", "import onnxruntime, sentencepiece, scipy, numpy"], { env: voiceEnv() }).status !== 0) {
-    const code = live(voicePython(), ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "onnxruntime", "sentencepiece", "scipy", "numpy"]);
-    if (code !== 0) {
-      out("!! falhou ao instalar o motor de voz. Verifique a internet e rode `voice setup` de novo.");
-      return 1;
+  const pip = (args) => live(voicePython(), ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", ...args]);
+  const has = (mods) => sh(voicePython(), ["-c", `import ${mods}`], { env: voiceEnv() }).status === 0;
+  const fail = () => {
+    out("!! falhou ao instalar o motor de voz. Verifique a internet e rode `voice setup` de novo.");
+    return 1;
+  };
+  // Conferencia da fala (Whisper) e audio: os dois motores usam.
+  if (!has("faster_whisper, soundfile, scipy, numpy") && pip(["faster-whisper", "soundfile", "scipy", "numpy", "huggingface_hub"]) !== 0) return fail();
+  if (hw.engine === "pocket") {
+    if (!has("onnxruntime, sentencepiece") && pip(["onnxruntime", "sentencepiece"]) !== 0) return fail();
+  } else {
+    if (!has("torch, torchaudio")) {
+      // GPU: roda CUDA. Sem GPU: roda CPU (no Linux a roda CPU tem ~200 MB; a padrao traz CUDA, ~3 GB).
+      const index = hw.gpu ? "https://download.pytorch.org/whl/cu126" : process.platform === "linux" ? "https://download.pytorch.org/whl/cpu" : null;
+      let code = pip(["torch", "torchaudio", ...(index ? ["--index-url", index] : [])]);
+      if (code !== 0 && index) code = pip(["torch", "torchaudio"]);
+      if (code !== 0) return fail();
+    }
+    if (!has("omnivoice, pydub, transformers")) {
+      // sem as dependencias de demo/treino do OmniVoice (gradio, tensorboard...): so o que a voz usa
+      if (pip(["transformers>=5.3,<6", "accelerate", "pydub", "audioop-lts; python_version>='3.13'"]) !== 0 || pip(["--no-deps", "omnivoice==0.2.1"]) !== 0) return fail();
     }
   }
-  out("\n[2/2] Modelo de voz em portugues (~165 MB, sem login)");
-  const code = voicePy(ctx, ["fetch"]);
+  out(`\n[2/2] Modelos (${hw.engine === "omni" ? "voz ~3,3 GB" : "voz ~165 MB"} + conferencia da fala ~1,6 GB, so na 1a vez, sem login)`);
+  const code = voicePy(ctx, ["fetch"], { env: { ...voiceEnv(), FV_VOICE_ENGINE: hw.engine } });
   if (code !== 0) return code;
-  writeJson(READY_MARK(), { engine: "onnx", at: new Date().toISOString() });
+  writeJson(READY_MARK(), { engine: hw.engine, gpu: hw.gpu, threads: hw.threads, ramGb: hw.ramGb, at: new Date().toISOString() });
   removeOldVoiceEngine();
-  out("\nOK - voz clonada pronta.");
+  out(`\nOK - voz clonada pronta: motor ${label}.`);
   return 0;
 }
 
@@ -1164,7 +1210,7 @@ async function buildPreview(ctx, kind, id) {
   }
   const dir = path.join(FV_HOME, "voices", id);
   if (!readJson(path.join(dir, "profile.json"))) return { error: "voz nao encontrada" };
-  const file = path.join(dir, "preview-onnx.mp3");
+  const file = path.join(dir, "preview-omni.mp3");
   if (exists(file)) return { file };
   if (!voiceQuick().deps) return { error: "motor de voz nao instalado" };
   const tmp = path.join(FV_HOME, `tmp-preview-${id}`);
@@ -1172,7 +1218,7 @@ async function buildPreview(ctx, kind, id) {
   try {
     const jobs = path.join(tmp, "jobs.json");
     writeJson(jobs, [{ id: "preview", text: PREVIEW_TEXT, expectSec: 0, dst: path.join(tmp, "clone.wav") }]);
-    const r = await shAsync(voicePython(), [voiceScript(ctx), "speak", "--name", id, "--jobs", jobs], { env: voiceEnv(), timeout: 300_000 });
+    const r = await shAsync(voicePython(), [voiceScript(ctx), "speak", "--name", id, "--jobs", jobs], { env: voiceEnv(), timeout: 1_200_000 });
     if (r.status !== 0 || !exists(path.join(tmp, "clone.wav"))) return { error: firstLine(r.stderr) || "a voz clonada falhou" };
     const c = await ffmpeg(["-i", path.join(tmp, "clone.wav"), "-ar", "48000", "-c:a", "libmp3lame", "-b:a", "192k", file]);
     return c.status === 0 ? { file } : { error: "ffmpeg falhou" };
@@ -1191,7 +1237,7 @@ async function voiceStudio(ctx, opts = {}) {
   }
   const page = fs.readFileSync(path.join(dir, "voice_studio.html"));
   refreshEdgeVoices(ctx).catch(() => {});
-  const setupLog = path.join(FV_HOME, "voice-onnx-setup.log");
+  const setupLog = path.join(FV_HOME, "voice-omni-setup.log");
   const setup = { running: false, error: false };
   const startSetup = () => {
     if (setup.running) return;
@@ -1286,7 +1332,7 @@ async function voiceStudio(ctx, opts = {}) {
           out(`[voz] gravacao recebida (${(body.length / 1024 / 1024).toFixed(1)} MB). Clonando...`);
           const r = await shAsync(voicePython(), [voiceScript(ctx), "create", "--name", voice, "--audio", file, "--consent", CONSENT_TEXT, "--source", "gravacao no navegador"], {
             env: voiceEnv(),
-            timeout: 600_000,
+            timeout: 1_800_000,
           });
           for (const line of `${r.stdout}${r.stderr}`.split(/\r?\n/)) if (line.startsWith("[voz]")) out(line);
           if (r.status !== 0) return json(500, { ok: false, error: (`${r.stderr}`.match(/ERRO: (.*)/) ?? [])[1] ?? "a clonagem falhou; veja o terminal" });
@@ -1328,7 +1374,9 @@ function voiceStatus(opts = {}) {
   out(`  voz dos videos     : ${voiceChosen() ? voiceLabel(cur) : "AINDA NAO ESCOLHIDA"}`);
   out(`  vozes prontas      : ${edgeVoices().map((v) => v.label.toLowerCase()).join(", ")}`);
   out(`  vozes clonadas     : ${info.voices.length ? info.voices.map((v) => v.name).join(", ") : "nenhuma"}`);
-  out(`  motor da voz       : ${info.ready ? "pronto" : "nao instalado (instala sozinho na 1a vez)"}`);
+  out(`  motor da voz       : ${info.ready ? `pronto (${info.engine === "omni" ? `fiel, OmniVoice${info.gpu ? " na GPU" : " na CPU"}` : "leve, Pocket TTS"})` : "nao instalado (instala sozinho na 1a vez)"}`);
+  const hw = pickVoiceEngine();
+  out(`  este computador    : ${hw.threads} threads, ${hw.ramGb} GB${hw.vram ? `, NVIDIA ${Math.round(hw.vram / 1024)} GB` : ""} -> motor ${hw.engine === "omni" ? "fiel (OmniVoice)" : "leve (Pocket TTS)"}`);
   return 0;
 }
 
@@ -1350,6 +1398,22 @@ async function voiceCommand(ctx, rest, opts) {
     case "setup":
     case "install":
       return voiceSetup(ctx);
+    case "engine":
+    case "motor": {
+      const want = String(args[0] ?? "").toLowerCase();
+      if (!["omni", "pocket", "auto"].includes(want)) {
+        out("Uso: voice engine <auto|omni|pocket>   (auto escolhe pelo hardware; omni = fiel, pocket = leve)");
+        return 1;
+      }
+      setFvConfig({ voiceEngine: want === "auto" ? null : want });
+      const hw = pickVoiceEngine();
+      if (voiceQuick().engine === hw.engine) {
+        out(`Motor da voz: ${hw.engine}.`);
+        return 0;
+      }
+      if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true }); // dependencias do outro motor
+      return voiceSetup(ctx);
+    }
     case "clone": {
       if (!voiceQuick().ready) {
         out(`A voz clonada ainda nao esta pronta neste computador. Rode: node ${fvRef(ctx)} voice`);
