@@ -15,8 +15,13 @@
  *   });
  *   await rec.close();
  *
- * Cada cena gera em tmp/raw/: <id>.webm (video), <id>.telemetry.json (TelemetryEvent[]) e <id>.meta.json.
+ * Cada cena gera em tmp/raw/: <id>.mp4 (video), <id>.telemetry.json (TelemetryEvent[]) e <id>.meta.json.
+ *
+ * Qualidade: o layout e 1280x720 (coordenadas da telemetria), mas a tela e capturada em 1920x1080
+ * (deviceScaleFactor 1.5) direto do compositor do Chromium (screencast JPEG q95) e codificada em
+ * H.264 quase sem perda. Texto nitido mesmo com o zoom da camera.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,21 +30,25 @@ import {
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
+  type CDPSession,
   type LaunchOptions,
   type Locator,
   type Page,
 } from "playwright";
+import { mediaBinary } from "./media";
 import { PROOF_ACTIONS, type BoundingBox, type SceneRecordingMeta, type TelemetryAction, type TelemetryEvent, type UrlMark } from "../src/types";
 
 export const STUDIO_ROOT = path.resolve(__dirname, "..");
 export const RAW_DIR = path.join(STUDIO_ROOT, "tmp", "raw");
 export const VIEWPORT = { width: 1280, height: 720 } as const;
+/** Pixels capturados por pixel de layout: 1280x720 -> 1920x1080 (Full HD nativo). */
+export const CAPTURE_SCALE = 1.5;
+export const CAPTURE = { width: VIEWPORT.width * CAPTURE_SCALE, height: VIEWPORT.height * CAPTURE_SCALE } as const;
 
-/** Contexto padrao: 1280x720 com deviceScaleFactor 1 => boundingBox() bate 1:1 com os pixels do video. */
+/** Contexto padrao: layout 1280x720 (boundingBox() nessas coordenadas), pixels em 1920x1080. */
 export const DEFAULT_CONTEXT_OPTIONS: BrowserContextOptions = {
   viewport: { ...VIEWPORT },
-  deviceScaleFactor: 1,
-  recordVideo: { dir: RAW_DIR, size: { ...VIEWPORT } },
+  deviceScaleFactor: CAPTURE_SCALE,
   locale: "pt-BR",
   bypassCSP: true, // o cursor visual injeta <style>; CSP restritiva bloquearia
 };
@@ -215,25 +224,6 @@ function isFullyInViewport(box: BoundingBox | null, margin = 48): boolean {
   );
 }
 
-async function moveFile(src: string, dest: string): Promise<void> {
-  if (path.resolve(src) === path.resolve(dest)) return;
-  fs.rmSync(dest, { force: true });
-  for (let attempt = 0; attempt < 15; attempt++) {
-    try {
-      fs.renameSync(src, dest);
-      return;
-    } catch {
-      await sleep(200); // Windows pode segurar o arquivo por alguns instantes
-    }
-  }
-  fs.copyFileSync(src, dest);
-  try {
-    fs.rmSync(src, { force: true });
-  } catch {
-    // ignora: sobra um .webm temporario
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /* SceneRecorder                                                       */
 /* ------------------------------------------------------------------ */
@@ -269,6 +259,63 @@ export interface MarkEventOptions {
   print?: boolean;
 }
 
+/** Captura cada quadro pintado pelo Chromium (com o horario exato) e gera um MP4 CFR 30fps nitido. */
+class Screencast {
+  private frames: { file: string; t: number }[] = [];
+  private writes: Promise<void>[] = [];
+  private cdp: CDPSession | null = null;
+
+  constructor(private readonly dir: string) {}
+
+  async start(context: BrowserContext, page: Page): Promise<void> {
+    fs.rmSync(this.dir, { recursive: true, force: true });
+    fs.mkdirSync(this.dir, { recursive: true });
+    const cdp = await context.newCDPSession(page);
+    this.cdp = cdp;
+    cdp.on("Page.screencastFrame", (f) => {
+      const file = path.join(this.dir, `${String(this.frames.length).padStart(6, "0")}.jpg`);
+      this.frames.push({ file, t: f.metadata.timestamp ?? Date.now() / 1000 });
+      this.writes.push(fs.promises.writeFile(file, Buffer.from(f.data, "base64")));
+      cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
+    });
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, maxWidth: CAPTURE.width, maxHeight: CAPTURE.height, everyNthFrame: 1 });
+  }
+
+  async stop(): Promise<void> {
+    await this.cdp?.send("Page.stopScreencast").catch(() => undefined);
+    await Promise.all(this.writes);
+  }
+
+  /** Cada quadro fica na tela ate o proximo (t0 = inicio da cena, como a telemetria). */
+  encode(t0Sec: number, endSec: number, outFile: string): void {
+    const frames = [...this.frames].sort((a, b) => a.t - b.t);
+    if (!frames.length) throw new Error("o Chromium nao enviou nenhum quadro da tela");
+    const esc = (f: string) => `file '${f.split(path.sep).join("/").replace(/'/g, "'\\''")}'`;
+    const lines = ["ffconcat version 1.0"];
+    frames.forEach((fr, i) => {
+      const from = i === 0 ? t0Sec : Math.max(fr.t, t0Sec);
+      const to = i + 1 < frames.length ? Math.max(frames[i + 1].t, t0Sec) : endSec;
+      lines.push(esc(fr.file), `duration ${Math.max(0.001, to - from).toFixed(4)}`);
+    });
+    lines.push(esc(frames[frames.length - 1].file));
+    const list = path.join(this.dir, "list.ffconcat");
+    fs.writeFileSync(list, lines.join("\n"));
+    const r = spawnSync(
+      mediaBinary("ffmpeg"),
+      ["-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list,
+        "-vf", `scale=${CAPTURE.width}:${CAPTURE.height}:flags=lanczos,format=yuv420p`, "-r", "30", "-fps_mode", "cfr", // o FFmpeg do Remotion nao tem o filtro fps
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-tune", "stillimage", "-movflags", "+faststart", outFile],
+      { encoding: "utf8", windowsHide: true },
+    );
+    if (r.status !== 0) throw new Error(`ffmpeg falhou ao montar o video da cena: ${(r.stderr || r.error?.message || "").trim().split(/\r?\n/)[0]}`);
+    fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  discard(): void {
+    fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+}
+
 export class SceneRecorder {
   readonly rawDir: string;
   browser: Browser | null = null;
@@ -280,6 +327,7 @@ export class SceneRecorder {
   private urlTimeline: UrlMark[] = [];
   private readyAtSec: number | null = null;
   private mouse = { x: 640, y: 420 };
+  private cast: Screencast | null = null;
   private readonly opts: SceneRecorderOptions;
 
   constructor(opts: SceneRecorderOptions = {}) {
@@ -306,7 +354,7 @@ export class SceneRecorder {
    */
   async loginOnce(fn: (page: Page) => Promise<void>, statePath = path.join(STUDIO_ROOT, "tmp", "auth-state.json")): Promise<string> {
     const browser = await this.launch();
-    const ctx = await browser.newContext({ viewport: { ...VIEWPORT }, locale: "pt-BR", bypassCSP: true });
+    const ctx = await browser.newContext({ viewport: { ...VIEWPORT }, deviceScaleFactor: CAPTURE_SCALE, locale: "pt-BR", bypassCSP: true });
     try {
       const page = await ctx.newPage();
       await fn(page);
@@ -333,11 +381,12 @@ export class SceneRecorder {
       ...DEFAULT_CONTEXT_OPTIONS,
       ...this.opts.contextOptions,
       viewport: { ...VIEWPORT },
-      deviceScaleFactor: 1,
-      recordVideo: { dir: this.rawDir, size: { ...VIEWPORT } },
+      deviceScaleFactor: CAPTURE_SCALE,
     });
     const page = await context.newPage();
+    this.cast = new Screencast(path.join(this.rawDir, `${sceneId}.frames`));
     this.startTime = Date.now();
+    await this.cast.start(context, page);
     this.sceneId = sceneId;
     this.events = [];
     this.urlTimeline = [];
@@ -563,26 +612,21 @@ export class SceneRecorder {
 
   /* ------------------------------ ciclo da cena ------------------------------ */
 
-  /** Encerra a cena: espera 400ms, fecha pagina/contexto, salva tmp/raw/<id>.webm + telemetria + meta. */
+  /** Encerra a cena: espera 400ms, fecha pagina/contexto, salva tmp/raw/<id>.mp4 + telemetria + meta. */
   async finishScene(page?: Page, context?: BrowserContext): Promise<SceneResult> {
     const p = page ?? this.requirePage();
     const ctx = context ?? this.context;
     if (!ctx) throw new Error("finishScene: contexto ausente.");
+    if (!this.cast) throw new Error(`[${this.sceneId}] a cena nao esta gravando (use startScene()).`);
     await sleep(400);
     const recordedSec = round3(this.elapsed());
-    const video = p.video();
-    if (!video) throw new Error(`[${this.sceneId}] a pagina nao esta gravando video (use startScene()).`);
+    const endEpoch = Date.now() / 1000;
+    await this.cast.stop();
     await p.close();
     await ctx.close();
-    const src = await video.path();
-    if (!fs.existsSync(src)) {
-      throw new Error(
-        `[${this.sceneId}] o Playwright nao gerou o video da cena (${src}). O FFmpeg de gravacao do Playwright falhou ou nao existe: ` +
-          "rode o doctor/setup da skill (ele baixa o FFmpeg certo) e grave de novo.",
-      );
-    }
-    const videoPath = path.join(this.rawDir, `${this.sceneId}.webm`);
-    await moveFile(src, videoPath);
+    const videoPath = path.join(this.rawDir, `${this.sceneId}.mp4`);
+    this.cast.encode(this.startTime / 1000, endEpoch, videoPath);
+    this.cast = null;
 
     const telemetryPath = path.join(this.rawDir, `${this.sceneId}.telemetry.json`);
     fs.writeFileSync(telemetryPath, JSON.stringify(this.events, null, 2));
@@ -610,13 +654,11 @@ export class SceneRecorder {
     this.page = null;
     this.context = null;
     if (!page || !ctx) return;
-    const video = page.video();
+    await this.cast?.stop();
+    this.cast?.discard();
+    this.cast = null;
     await page.close().catch(() => undefined);
     await ctx.close().catch(() => undefined);
-    if (video) {
-      const src = await video.path().catch(() => "");
-      if (src) fs.rmSync(src, { force: true });
-    }
   }
 
   /**

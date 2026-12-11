@@ -230,7 +230,7 @@ async function main(): Promise<number> {
   try {
     const events = await recordSmoke();
     const has = (a: string) => events.some((e) => e.action === a && e.box);
-    const ok = has("error_shown") && has("field_appeared") && fs.statSync(P("tmp", "raw", "ca-01.webm")).size > 10_000;
+    const ok = has("error_shown") && has("field_appeared") && fs.statSync(P("tmp", "raw", "ca-01.mp4")).size > 10_000;
     if (!record("gravacao Playwright", ok, `${events.length} eventos (${events.map((e) => e.action).join(", ")})`)) return finish();
   } catch (err) {
     record("gravacao Playwright", false, (err as Error).message.split("\n")[0]);

@@ -10,7 +10,7 @@ Com a sua voz, se você quiser. 100% gratuito. Nenhuma chave de API.
 
 </div>
 
-> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local: Qwen3-TTS speaks the script in your voice, OpenVoice V2 as fast fallback), and renders a polished, didactic MP4 with Remotion, proving every acceptance criterion. One command, any OS, sets itself up.
+> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local and light: Pocket TTS speaks the script in your voice, faster than real time on 2 CPU cores), and renders a polished, didactic MP4 with Remotion, proving every acceptance criterion. One command, any OS, sets itself up.
 
 ## Por que
 
@@ -20,11 +20,11 @@ Homologação, PR, demo para o cliente, evidência para o QA: todo mundo quer **
 |---|---|
 | 🎬 **Prova real** | Cada critério é executado no app rodando, com assert antes de marcar ✅. Se falhar, o agente relata o bug em vez de fingir. |
 | 🎓 **Didático** | Capítulo por critério ("Critério 2 de 3"), "O que observar", zoom automático no elemento, cursor visível, checklist ao vivo e legendas palavra por palavra. |
-| 🗣️ **Sua voz** | Grave 30 segundos no navegador e todos os vídeos passam a falar com a sua voz. Clonagem local, nada sai do seu computador. |
+| 🗣️ **Sua voz** | Grave 30 segundos no navegador e todos os vídeos passam a falar com a sua voz, sempre a mesma. Clonagem local e leve, nada sai do seu computador. |
 | 📸 **Prints de evidência** | Além do vídeo, uma imagem por critério comprovado, com o critério, a descrição e o elemento destacado, mais uma galeria e um Markdown para colar no PR. |
 | 🎨 **Sua marca** | A cor e o nome do produto pintam o vídeo inteiro. |
-| ⚡ **Um comando** | `go` prepara tudo; `run all` grava, sincroniza e renderiza (e sobe o app local sozinho se ele estiver parado). |
-| 💸 **Grátis** | edge-tts, Playwright, Remotion, Qwen3-TTS e OpenVoice. Sem cartão, sem chave, sem limite. |
+| ⚡ **Rápido** | `go` prepara tudo; `run all` narra e grava ao mesmo tempo, sincroniza e renderiza em Full HD (e sobe o app local sozinho se ele estiver parado). |
+| 💸 **Grátis** | edge-tts, Playwright, Remotion e Pocket TTS. Sem cartão, sem chave de API. |
 
 ## Instalar
 
@@ -44,9 +44,9 @@ Abra o agente na raiz do projeto e peça:
 /feature-video crie o vídeo da feature de checkout mostrando todos os critérios de aceite
 ```
 
-Pronto. Na **primeira vez**, a skill prepara um estúdio isolado em `.feature-video-studio/` (Remotion, Playwright, edge-tts, navegadores; ~500 MB, alguns minutos) e roda um teste de ponta a ponta. Ela **não** mexe nas dependências do seu projeto. Se faltar algo do sistema (Python, bibliotecas do Chromium no Linux), o agente pede sua permissão antes de instalar.
+Pronto. Na **primeira vez**, a skill prepara um estúdio isolado em `.feature-video-studio/` (Remotion, Playwright, edge-tts, navegadores; ~500 MB, alguns minutos). Antes de gerar, ela **pergunta qual voz usar** (a sua, gravada na hora, ou uma pronta) e guarda a escolha. Ela **não** mexe nas dependências do seu projeto. Se faltar algo do sistema (Python, bibliotecas do Chromium no Linux), o agente pede sua permissão antes de instalar.
 
-O vídeo sai em `.feature-video-studio/out/feature-demo.mp4` (1080p, 30 fps), com legendas em `out/feature-demo.srt` e os **prints de cada critério** em `out/prints/` (abra `index.html`; `prints.md` cola direto no PR, no Jira ou no Notion).
+O vídeo sai em `.feature-video-studio/out/feature-demo.mp4` (1920x1080 nativo, 30 fps, H.264 CRF 15, áudio AAC 192k), com legendas em `out/feature-demo.srt` e os **prints de cada critério** em `out/prints/` (abra `index.html`; `prints.md` cola direto no PR, no Jira ou no Notion).
 
 ## Escolha a voz (ou use a sua) 🎙️
 
@@ -62,9 +62,9 @@ Abre no navegador o **seletor de voz**:
 
 A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video quero os vídeos com a minha voz`.
 
-- **Como funciona:** o [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) 0.6B (Apache-2.0, local) fala o roteiro direto com a sua voz, a partir da sua gravação e do texto que você leu, com o seu timbre, ritmo e entonação. A fala é cortada limpa no fim de cada frase, e as legendas seguem os tempos medidos pelo edge-tts. Se a voz natural falhar numa cena, aquela cena usa a troca de timbre do [OpenVoice V2](https://github.com/myshell-ai/OpenVoice) (MIT). Velocidade medida num Ryzen 9 5900X, só CPU: 1,5 a 3,5 min por cena de 6 a 9 s (cerca de 15 min de voz num vídeo de 40 s). Em PC fraco, `FV_VOICE_ENGINE=rapida` usa só a troca de timbre: segundos por cena, mas soa mais robótica.
-- **Rápido em qualquer máquina:** o conversor é leve, roda só na CPU usando todos os núcleos e converte mais rápido que o tempo de fala. Medido com o modelo oficial, para 7,8 s de fala: 2,5 s com 2 núcleos, 4,5 s com 1 núcleo, 8,7 s com meio núcleo e 16 s com um quarto de núcleo (máquina bem fraca). No Windows (Ryzen 9 5900X), contando a abertura do Python: 5,6 s com todos os núcleos e 10,5 s com 1 núcleo em prioridade baixa, para 7,5 s de fala. Cada narração é convertida uma vez e fica em cache.
-- **Fiel:** no teste com o modelo oficial, a semelhança da narração com a voz-alvo subiu de 0,19 para 0,88 (cosseno da impressão de voz), com a duração idêntica.
+- **Como funciona:** o [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (Kyutai, ~100M parâmetros) fala o roteiro direto com a sua voz: timbre, ritmo e entonação. A impressão da sua voz é calculada uma vez e todas as cenas usam a mesma, com semente fixa: a voz não muda de cena para cena nem de vídeo para vídeo. Se algo falhar, o vídeo **não** sai com outra voz; a skill para e diz o que fazer.
+- **Leve:** ~250 MB de modelo, usa 2 núcleos da CPU e fala mais rápido que o tempo real (medido: 9,4 s de fala em 4 s, com 1 núcleo). Sem GPU.
+- **Uma vez só:** o autor do modelo pede um cadastro grátis no Hugging Face antes do download da parte que clona. O estúdio de voz mostra os 3 cliques (aceitar os termos, criar um token de leitura, colar). Depois disso, nunca mais.
 - **Privado:** roda na sua CPU. Nada é enviado para a internet depois do download do modelo.
 - **Ética:** clone só a sua voz ou a de quem autorizou. A skill exige esse consentimento.
 
@@ -72,7 +72,7 @@ A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video 
 |---|---|
 | `voice` | abre o seletor no navegador: ouvir, escolher, gravar |
 | `voice use <antonio\|francisca\|nome>` | troca a voz sem abrir o navegador |
-| `voice status` | mostra a voz atual e as disponíveis |
+| `voice status [--json]` | mostra a voz atual e as disponíveis |
 | `voice clone <audio> --name <nome> --consent` | clona de um arquivo (wav, mp3, m4a, ogg) |
 | `voice test` | gera uma amostra em `out/voz-<nome>.mp3` |
 | `voice remove <nome>` | apaga a voz |
@@ -99,15 +99,15 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 | `node <skill>/scripts/fv.mjs go` | **faz tudo:** prepara o que faltar e gera o vídeo |
 | `node <skill>/scripts/fv.mjs doctor` | diagnóstico completo e próximo passo |
 | `node <skill>/scripts/fv.mjs setup` | instala, repara ou atualiza o estúdio |
-| `node .feature-video-studio/scripts/fv.mjs run all` | tts → gravação → prints → sync → typecheck → render |
+| `node .feature-video-studio/scripts/fv.mjs run all` | (narração ∥ gravação) → prints → sync → render |
 | `node .feature-video-studio/scripts/fv.mjs run <etapa>` | `tts`, `record`, `prints`, `sync`, `typecheck`, `render`, `studio`, `smoke`, `clean` |
 | `node <skill>/scripts/fv.mjs voice` | seletor de voz no navegador |
 
 ## Como funciona
 
 1. **Roteiro:** o agente lê o `git diff`, cruza com os critérios de aceite e escreve `storyboard.json`, com capítulos, narração, "o que observar" e a cor da marca.
-2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o Qwen3-TTS refala cada cena localmente (ou o OpenVoice troca o timbre, no modo rápido).
-3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, e registra a posição exata de cada elemento.
+2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o Pocket TTS fala cada cena localmente e as legendas seguem os tempos medidos.
+3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, captura a tela em 1920x1080 direto do Chromium e registra a posição exata de cada elemento. Roda ao mesmo tempo que a narração.
 4. **Sincronização:** a duração vem do áudio; o vídeo vira 30 fps constantes e acelera ou desacelera para casar com a fala.
 5. **Render:** o Remotion monta abertura → capítulos → encerramento, com zoom no elemento, checklist ✅, legendas e transições.
 
@@ -120,7 +120,6 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 ## Licenças
 
 - Código desta skill: MIT.
-- [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) (voz natural, baixado na primeira vez): Apache-2.0, © Alibaba Qwen.
-- [OpenVoice V2](https://github.com/myshell-ai/OpenVoice) (núcleo do conversor de timbre, incluído em `studio/scripts/openvoice/`): MIT, © MyShell.ai.
+- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (voz clonada, baixado na primeira vez): código MIT, pesos CC-BY-4.0, © Kyutai.
 - [Remotion](https://www.remotion.dev/docs/license/pricing): gratuito para pessoas físicas e empresas com até 3 pessoas; acima disso exige licença de empresa.
 - edge-tts usa o serviço de leitura em voz alta do Microsoft Edge.

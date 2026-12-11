@@ -6,8 +6,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { Config } from "@remotion/cli/config";
 
+// Qualidade maxima com custo razoavel: quadros JPEG 100 + H.264 CRF 15 (visualmente sem perda) + AAC 192k.
 Config.setVideoImageFormat("jpeg");
-Config.setJpegQuality(92);
+Config.setJpegQuality(100);
+Config.setCrf(15);
+Config.setAudioBitrate("192k");
 Config.setOverwriteOutput(true);
 Config.setPixelFormat("yuv420p");
 // Clipes longos + legendas: da folga para o carregamento de video/fonte em maquinas lentas.

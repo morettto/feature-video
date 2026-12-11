@@ -172,7 +172,7 @@ async function main(): Promise<void> {
       channel: process.env.FV_BROWSER_CHANNEL || undefined,
     });
     try {
-      const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+      const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
       for (const { item, html } of jobs) {
         await page.setContent(html, { waitUntil: "load" });
         await page.evaluate(() => document.fonts.ready);

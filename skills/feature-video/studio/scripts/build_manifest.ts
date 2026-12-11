@@ -2,7 +2,7 @@
  * build_manifest.ts - confluencia roteiro + voz + gravacoes -> src/manifest.json (AUDIO-DRIVEN).
  *
  *  1. Le tmp/storyboard.json e tmp/audio/<id>.json.
- *  2. Cenas "demo": converte tmp/raw/<id>.webm (VFR) -> public/assets/clips/<id>.mp4 (CFR 30fps),
+ *  2. Cenas "demo": converte tmp/raw/<id>.mp4 (captura Full HD) -> public/assets/clips/<id>.mp4 (CFR 30fps),
  *     mede a duracao real com ffprobe e le a telemetria.
  *  3. Copia tmp/audio/<id>.mp3 -> public/assets/audio/<id>.mp3.
  *  4. Calcula duracoes a partir do AUDIO REAL: frames = ceil((audio + 0.45) * 30),
@@ -111,7 +111,7 @@ function convertToCfr(sceneId: string, webm: string, mp4: string, trimSec: numbe
   }
   const ffArgs = ["-y", "-hide_banner", "-loglevel", "error", "-i", webm];
   if (trimSec > 0) ffArgs.push("-ss", trimSec.toFixed(3));
-  ffArgs.push("-r", "30", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", mp4);
+  ffArgs.push("-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", mp4);
   run(mediaBinary("ffmpeg"), ffArgs);
   fs.mkdirSync(CONVERT_CACHE_DIR, { recursive: true });
   fs.writeFileSync(cacheFile, signature);
@@ -182,7 +182,7 @@ function main(): void {
     const audioDurationSec = round3(ffprobeDuration(mp3Src)); // mede de novo: fonte da verdade
     if (Math.abs(audioDurationSec - audio.durationSec) > 0.05) warn(`${sb.id}: duracao do MP3 mudou desde o TTS (${audio.durationSec}s -> ${audioDurationSec}s)`);
     if (!audio.words?.length) fail(`cena ${sb.id} sem timestamps de palavras (rode: node scripts/fv.mjs run tts --force)`);
-    audioClones.add(audio.voiceClone ?? "");
+    audioClones.add(audio.voiceClone ? `clone:${audio.voiceClone}` : `edge:${audio.voice ?? storyboard.voice}`);
     if (audio.wordsSource === "fallback") warn(`${sb.id}: legendas com tempo estimado (edge-tts nao enviou WordBoundary)`);
     fs.copyFileSync(mp3Src, path.join(AUDIO_PUBLIC_DIR, `${sb.id}.mp3`));
     keepAudio.add(`${sb.id}.mp3`);
@@ -203,7 +203,7 @@ function main(): void {
     };
 
     if (sb.type === "demo") {
-      const webm = path.join(RAW_DIR, `${sb.id}.webm`);
+      const webm = ["mp4", "webm"].map((ext) => path.join(RAW_DIR, `${sb.id}.${ext}`)).find((f) => fs.existsSync(f)) ?? path.join(RAW_DIR, `${sb.id}.mp4`);
       if (!fs.existsSync(webm)) fail(`gravacao ausente para a cena demo ${sb.id}: ${rel(webm)} (rode o script do Playwright)`);
       const telemetry = readJson<TelemetryEvent[]>(path.join(RAW_DIR, `${sb.id}.telemetry.json`), `telemetria da cena ${sb.id}`);
       const metaFile = path.join(RAW_DIR, `${sb.id}.meta.json`);
@@ -269,7 +269,10 @@ function main(): void {
     const index = storyboard.acceptanceCriteria.findIndex((c) => c.id === sc.criterionId) + 1;
     if (index > 0) sc.chapter = { index, total: totalCriteria };
   }
-  const clonedWith = audioClones.size === 1 ? [...audioClones][0] || undefined : undefined;
+  // Uma voz so no video inteiro: cenas com vozes diferentes = narracao desatualizada (rode o tts de novo).
+  if (audioClones.size > 1) fail(`cenas com vozes diferentes (${[...audioClones].join(", ")}): rode node scripts/fv.mjs run tts --force`);
+  const [voiceKind, voiceId] = ([...audioClones][0] ?? `edge:${storyboard.voice}`).split(/:(.*)/);
+  const clonedWith = voiceKind === "clone" ? voiceId : undefined;
 
   const manifest: RenderManifest = {
     fps: 30,
@@ -284,7 +287,7 @@ function main(): void {
     acceptanceCriteria: storyboard.acceptanceCriteria,
     scenes,
     appUrl: storyboard.appUrl,
-    voice: storyboard.voice,
+    voice: voiceKind === "edge" ? voiceId : storyboard.voice,
     ...(clonedWith ? { voiceClone: clonedWith } : {}),
     ...(storyboard.brand ? { brand: storyboard.brand } : {}),
     generatedAt: new Date().toISOString(),

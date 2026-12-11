@@ -33,7 +33,7 @@ A etapa `run sync` faz as contas abaixo. **Nunca edite durações à mão.**
 - **Vídeo mais curto que a fala:** a gravação desacelera até 0,75x e o último frame fica congelado até a fala terminar. Nunca há tela preta.
 - **Vídeo mais longo que a fala:** acelera até 2,2x. Se ainda sobrar vídeo, a cena é **estendida** (a prova nunca é cortada) e o sync avisa. Corrija enriquecendo a narração ou dividindo a cena.
 - **Corte inicial automático:** `rec.goto()` marca quando a página ficou pronta e o sync corta a tela branca do começo do clipe.
-- O `.webm` do Playwright tem taxa de quadros variável. O sync converte para MP4 H.264 **CFR 30fps** (`-r 30`) com o FFmpeg embutido no Remotion e confere `r_frame_rate = avg_frame_rate = 30/1`.
+- A gravação é capturada direto do Chromium em 1920x1080 (layout 1280x720, `deviceScaleFactor` 1.5) e salva como `tmp/raw/<id>.mp4` H.264 CRF 12. O sync gera o clipe **CFR 30fps** (`-r 30`, CRF 12) com o FFmpeg embutido no Remotion e confere `r_frame_rate = avg_frame_rate = 30/1`.
 
 ## 3. Câmera (zoom automático)
 

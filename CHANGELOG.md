@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0
+
+- **A voz é perguntada antes do vídeo.** Sem voz escolhida, o `run all` para com `STATUS: NEEDS_VOICE` e o agente pergunta: a sua voz (gravar agora) ou uma voz pronta. A escolha fica salva para os próximos vídeos.
+- **Voz clonada nova: Pocket TTS** (Kyutai, ~100M parâmetros, MIT/CC-BY-4.0). Fala o roteiro com a sua voz, mais rápido que o tempo real em 2 núcleos de CPU (~250 MB de modelo, contra ~2 GB e minutos por cena do Qwen3-TTS). Substitui o Qwen3-TTS e o OpenVoice, que são removidos do disco na atualização (as vozes gravadas ficam).
+- **Mesma voz sempre.** Impressão da voz calculada uma vez (`voice.safetensors`), semente fixa em toda cena e fim da troca silenciosa de motor: se a voz clonada falhar, o vídeo não sai com outra voz.
+- Estúdio de voz grava sem os filtros do navegador (cancelamento de eco, supressão de ruído e ganho automático deformavam o timbre) e mostra o passo único de liberação do modelo. Abre o navegador de forma mais confiável no Windows e imprime `VOICE_URL` para o agente repassar.
+- **Imagem Full HD de verdade.** A tela é capturada direto do Chromium em 1920x1080 (antes: 1280x720 em VP8 a ~1 Mbps, ampliado pelo zoom) e codificada em H.264 CRF 12. Render final com JPEG 100, CRF 15 e áudio AAC 192k. Prints em dobro de resolução.
+- **Mais rápido.** Narração e gravação rodam ao mesmo tempo; as cenas do edge-tts são geradas em paralelo. Fora do caminho: teste de fumaça na primeira execução, instalação de sub-skills, typecheck a cada vídeo, download do FFmpeg de gravação do Playwright e o teste de gravação no doctor. O SKILL.md acha os critérios de aceite sem varrer o repositório.
+
 ## 2.2.1
 
 - Corrige a voz natural, que caía sempre na troca de timbre por um erro ao salvar o resultado. No Windows, o torchaudio agora vem do índice de CPU do PyTorch, na versão casada com o torch.

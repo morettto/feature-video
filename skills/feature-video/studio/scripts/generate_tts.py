@@ -345,26 +345,11 @@ async def process_scene(scene: dict[str, Any], voice: str, rate: str | None, for
 
 
 # --------------------------------------------------------------------------- #
-# voz clonada (opcional, 100% local: OpenVoice V2 via scripts/voice_clone.py)  #
+# voz clonada (100% local: Pocket TTS via scripts/voice_clone.py)              #
 # --------------------------------------------------------------------------- #
 
 FV_HOME = Path(os.environ.get("FV_HOME") or Path.home() / ".feature-video")
 OFF_VALUES = {"", "off", "none", "nenhuma", "false", "0", "edge", "edge-tts"}
-
-
-def resolve_clone(storyboard: dict[str, Any]) -> str | None:
-    """Qual voz clonada usar: storyboard.voiceClone > FV_VOICE_CLONE > padrao salvo com `fv voice use`."""
-    if "voiceClone" in storyboard:
-        value = storyboard.get("voiceClone")
-    elif os.environ.get("FV_VOICE_CLONE") is not None:
-        value = os.environ.get("FV_VOICE_CLONE")
-    else:
-        try:
-            value = json.loads((FV_HOME / "config.json").read_text(encoding="utf-8")).get("voiceClone")
-        except Exception:
-            value = None
-    value = str(value or "").strip().lower()
-    return None if value in OFF_VALUES else value
 
 
 def fv_config() -> dict[str, Any]:
@@ -374,16 +359,23 @@ def fv_config() -> dict[str, Any]:
         return {}
 
 
+def resolve_clone(storyboard: dict[str, Any]) -> str | None:
+    """Voz clonada: a escolhida no seletor (`fv voice`) vale mais que o storyboard."""
+    cfg = fv_config()
+    if "voiceClone" in cfg or "voice" in cfg:
+        value = cfg.get("voiceClone")
+    elif os.environ.get("FV_VOICE_CLONE") is not None:
+        value = os.environ.get("FV_VOICE_CLONE")
+    else:
+        value = storyboard.get("voiceClone")
+    value = str(value or "").strip().lower()
+    return None if value in OFF_VALUES else value
+
+
 def resolve_voice(storyboard: dict[str, Any], clone: str | None) -> str:
-    """Voz neural usada: com voz clonada, a base do perfil (tom parecido); senao a escolhida no seletor
-    (`fv voice`), senao a do storyboard."""
+    """Voz neural do edge-tts. Com voz clonada ela so mede o tempo de cada palavra (legendas)."""
     if clone:
-        try:
-            base = json.loads((FV_HOME / "voices" / clone / "profile.json").read_text(encoding="utf-8")).get("baseVoice")
-        except Exception:
-            base = None
-        if base:
-            return str(base)
+        return DEFAULT_VOICE
     chosen = fv_config().get("voice")
     if isinstance(chosen, str) and chosen.startswith("pt-BR-"):
         return chosen
@@ -401,20 +393,11 @@ def ffmpeg(args: list[str]) -> None:
     binary = ffmpeg_binary()
     if not binary:
         raise RuntimeError("FFmpeg indisponivel (rode via fv.mjs)")
-    subprocess.run([binary, "-v", "error", "-y", *args], check=True)
-
-
-def natural_wanted() -> bool:
-    """Voz natural (Qwen3-TTS fala o texto com a voz da pessoa) quando instalada; FV_VOICE_ENGINE=rapida
-    usa so a troca de timbre (OpenVoice), mais rapida em PC fraco."""
-    engine = (os.environ.get("FV_VOICE_ENGINE") or fv_config().get("voiceEngine") or "natural").strip().lower()
-    if engine in {"rapida", "rapido", "fast", "openvoice"}:
-        return False
-    return os.environ.get("FV_VOICE_NATURAL") == "1"
+    subprocess.run([binary, "-nostdin", "-v", "error", "-y", *args], check=True)
 
 
 def map_words(words: list[dict[str, Any]], start: float, end: float) -> list[dict[str, Any]]:
-    """Leva os tempos das palavras (medidos na fala do edge-tts) para a fala natural, proporcionalmente."""
+    """Leva os tempos das palavras (medidos na fala do edge-tts) para a fala clonada, proporcionalmente."""
     if not words:
         return words
     a, b = float(words[0]["startMs"]), float(words[-1]["endMs"])
@@ -424,62 +407,22 @@ def map_words(words: list[dict[str, Any]], start: float, end: float) -> list[dic
     return [{**w, "startMs": round(s_ms + (float(w["startMs"]) - a) * k, 1), "endMs": round(s_ms + (float(w["endMs"]) - a) * k, 1)} for w in words]
 
 
-def speak_natural(todo: list[dict[str, Any]], name: str, key: str, texts: dict[str, str], py: str) -> list[dict[str, Any]]:
-    """Gera as cenas com a voz natural. Devolve as que nao deram certo (ficam para a troca de timbre)."""
-    work = AUDIO_DIR / "_natural"
-    work.mkdir(parents=True, exist_ok=True)
-    jobs = []
-    for r in todo:
-        sid = r["sceneId"]
-        w = r.get("words") or []
-        expect = (float(w[-1]["endMs"]) - float(w[0]["startMs"])) / 1000.0 if w else float(r["durationSec"])
-        jobs.append({"id": sid, "text": texts.get(sid, ""), "expectSec": round(expect, 2), "dst": str(work / f"{sid}.wav")})
-    jobs_file = work / "jobs.json"
-    jobs_file.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
-    print(f"[tts] falando {len(todo)} cena(s) com a voz natural '{name}' (local, sem internet; ~1 a 2 min por cena na CPU)...")
-    code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "speak", "--name", name, "--jobs", str(jobs_file)]).returncode
-    try:
-        res = json.loads(Path(str(jobs_file) + ".result.json").read_text(encoding="utf-8")) if code == 0 else {}
-    except Exception:
-        res = {}
-    left: list[dict[str, Any]] = []
-    for r in todo:
-        sid = r["sceneId"]
-        info = res.get(sid) or {}
-        wav = work / f"{sid}.wav"
-        if not info.get("ok") or not wav.exists():
-            left.append(r)
-            continue
-        mp3 = AUDIO_DIR / f"{sid}.mp3"
-        ffmpeg(["-i", str(wav), "-ar", "44100", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", str(mp3)])
-        duration = ffprobe_duration(mp3)
-        words = map_words(r.get("words") or [], float(info["speechStart"]), float(info["speechEnd"]))
-        r.update({"durationSec": round(duration, 3), "words": sanitize_timings(words, duration), "cloneKey": key, "voiceClone": name})
-        (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"[tts] {sid}: {duration:.2f}s com a voz natural '{name}'")
-    shutil.rmtree(work, ignore_errors=True)
-    if left:
-        print(f"[tts] {len(left)} cena(s) sem voz natural: usando a troca de timbre nelas.")
-    return left
-
-
 def clone_key(name: str) -> str:
     prof = FV_HOME / "voices" / name / "profile.json"
     try:
         created = json.loads(prof.read_text(encoding="utf-8")).get("createdAt", "")
     except Exception:
         raise SystemExit(
-            f"[tts] ERRO: a voz clonada '{name}' nao existe neste computador. Crie com "
-            f"`node <skill>/scripts/fv.mjs voice clone <arquivo> --name {name}` (ou `voice record`), "
-            "ou tire o campo voiceClone do storyboard para usar a voz padrao."
+            f"[tts] ERRO: a voz clonada '{name}' nao existe neste computador. "
+            "Rode `node <skill>/scripts/fv.mjs voice` para gravar ou escolher outra voz."
         )
-    return f"{name}@{created}"
+    return f"{name}@{created}#pocket"
 
 
-def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str, str] | None = None) -> int:
-    """Narra com a voz clonada: voz natural (Qwen3-TTS) quando instalada, senao troca o timbre (OpenVoice)."""
-    natural = bool(name) and natural_wanted()
-    key = (clone_key(name) + ("#natural" if natural else "")) if name else None
+def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str, str]) -> int:
+    """Narra todas as cenas com a voz clonada (mesma impressao de voz, mesma semente).
+    Se falhar, PARA com erro: nunca entrega um video com voz trocada."""
+    key = clone_key(name) if name else None
     todo: list[dict[str, Any]] = []
     for r in results:
         sid = r["sceneId"]
@@ -489,14 +432,13 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
         if not r.get("cloneKey") or not edge.exists():
             shutil.copyfile(mp3, edge)  # o mp3 atual e a fala original do edge-tts
             r["edgeWords"] = r.get("words") or []
-        r["words"] = list(r.get("edgeWords") or r.get("words") or [])  # tempos da fala original
+        r["words"] = list(r.get("edgeWords") or r.get("words") or [])
         if key is None:
             shutil.copyfile(edge, mp3)
             r.pop("cloneKey", None)
             r.pop("voiceClone", None)
             r["durationSec"] = round(ffprobe_duration(mp3), 3)
             (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[tts] {sid}: voz padrao do edge-tts restaurada")
             continue
         todo.append(r)
     if not todo:
@@ -506,36 +448,37 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
 
     py = os.environ.get("FV_VOICE_PYTHON")
     if not py or not Path(py).exists():
-        print(
-            "[tts] ERRO: a clonagem de voz ainda nao foi instalada neste computador. Rode uma vez: "
-            "node <skill>/scripts/fv.mjs voice setup",
-            file=sys.stderr,
-        )
+        print("[tts] ERRO: o motor da voz clonada nao esta instalado neste computador. "
+              "Rode: node <skill>/scripts/fv.mjs voice setup", file=sys.stderr)
         return 3
-    if natural:
-        todo = speak_natural(todo, name, key, texts or {}, py)
-        if not todo:
-            return 0
-        key = clone_key(name)
     work = AUDIO_DIR / "_clone"
     work.mkdir(parents=True, exist_ok=True)
-    args: list[str] = []
+    jobs = []
+    for r in todo:
+        w = r.get("words") or []
+        expect = (float(w[-1]["endMs"]) - float(w[0]["startMs"])) / 1000.0 if w else float(r["durationSec"])
+        jobs.append({"id": r["sceneId"], "text": texts.get(r["sceneId"], ""), "expectSec": round(expect, 2), "dst": str(work / f"{r['sceneId']}.wav")})
+    jobs_file = work / "jobs.json"
+    jobs_file.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+    print(f"[tts] falando {len(todo)} cena(s) com a voz clonada '{name}' (local, leve)...")
+    code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "speak", "--name", name, "--jobs", str(jobs_file)]).returncode
+    try:
+        res = json.loads(Path(str(jobs_file) + ".result.json").read_text(encoding="utf-8")) if code == 0 else {}
+    except Exception:
+        res = {}
+    missing = [r["sceneId"] for r in todo if not (res.get(r["sceneId"]) or {}).get("ok") or not (work / f"{r['sceneId']}.wav").exists()]
+    if code != 0 or missing:
+        print(f"[tts] ERRO: a voz clonada '{name}' falhou ({', '.join(missing) or f'codigo {code}'}). "
+              "O video NAO foi gerado com outra voz. Veja a mensagem acima.", file=sys.stderr)
+        return code or 1
     for r in todo:
         sid = r["sceneId"]
-        src, dst = work / f"{sid}.src.wav", work / f"{sid}.out.wav"
-        ffmpeg(["-i", str(AUDIO_DIR / f"{sid}.edge.mp3"), "-ac", "1", "-ar", "22050", str(src)])
-        args += ["--src", str(src), "--dst", str(dst)]
-    print(f"[tts] aplicando a voz clonada '{name}' em {len(todo)} cena(s) (local, sem internet)...")
-    code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "convert", "--name", name, *args]).returncode
-    if code != 0:
-        print("[tts] ERRO: a conversao de voz falhou (veja a mensagem acima).", file=sys.stderr)
-        return code
-    for r in todo:
-        sid = r["sceneId"]
+        info = res[sid]
         mp3 = AUDIO_DIR / f"{sid}.mp3"
-        ffmpeg(["-i", str(work / f"{sid}.out.wav"), "-ar", "44100", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", str(mp3)])
+        ffmpeg(["-i", str(work / f"{sid}.wav"), "-ar", "48000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "192k", str(mp3)])
         duration = ffprobe_duration(mp3)
-        r.update({"durationSec": round(duration, 3), "words": sanitize_timings(r["words"], duration), "cloneKey": key, "voiceClone": name})
+        words = map_words(r.get("words") or [], float(info["speechStart"]), float(info["speechEnd"]))
+        r.update({"durationSec": round(duration, 3), "words": sanitize_timings(words, duration), "cloneKey": key, "voiceClone": name})
         (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[tts] {sid}: {duration:.2f}s com a voz clonada '{name}'")
     shutil.rmtree(work, ignore_errors=True)
@@ -575,15 +518,18 @@ async def run(args: argparse.Namespace) -> int:
     print(f"[tts] voz: {voice}  |  edge-tts {getattr(edge_tts, '__version__', '?')}  |  cenas: {len(scenes)}")
     failures: list[tuple[str, BaseException]] = []
     results: list[dict[str, Any]] = []
-    total = 0.0
-    for scene in scenes:
-        try:
-            result = await process_scene(scene, voice, rate, args.force)
-            results.append(result)
-            total += float(result["durationSec"])
-        except Exception as exc:
-            failures.append((str(scene["id"]), exc))
-            print(f"[tts] {scene['id']}: FALHOU - {short_error(exc)}", file=sys.stderr)
+    gate = asyncio.Semaphore(4)  # cenas em paralelo: a narracao sai em segundos
+
+    async def one(scene: dict[str, Any]) -> Any:
+        async with gate:
+            return await process_scene(scene, voice, rate, args.force)
+
+    for scene, outcome in zip(scenes, await asyncio.gather(*(one(s) for s in scenes), return_exceptions=True)):
+        if isinstance(outcome, BaseException):
+            failures.append((str(scene["id"]), outcome))
+            print(f"[tts] {scene['id']}: FALHOU - {short_error(outcome)}", file=sys.stderr)
+        else:
+            results.append(outcome)
 
     if failures:
         hint = network_hint(failures[0][1])

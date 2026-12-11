@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>/feature-video · Voz dos vídeos</title>
 <style>
-  :root { --bg:#0b0f19; --line:rgba(255,255,255,.09); --text:#f8fafc; --muted:#a5b0c2; --dim:#64748b; --accent:#6366f1; --ok:#10b981; --bad:#ef4444; }
+  :root { --bg:#0b0f19; --line:rgba(255,255,255,.09); --text:#f8fafc; --muted:#a5b0c2; --dim:#94a3b8; --accent:#6366f1; --ok:#10b981; --bad:#ef4444; }
   * { box-sizing: border-box; }
   body { margin:0; min-height:100vh; background:radial-gradient(900px 600px at 15% 0%, rgba(99,102,241,.25), transparent 60%), radial-gradient(800px 600px at 100% 100%, rgba(16,185,129,.14), transparent 60%), var(--bg); color:var(--text); font:16px/1.55 Inter, "Segoe UI", Roboto, Arial, sans-serif; display:flex; justify-content:center; padding:36px 20px 60px; }
   main { width:min(820px,100%); }
@@ -25,7 +25,7 @@
   button { font:inherit; font-weight:700; border:0; border-radius:11px; padding:10px 16px; cursor:pointer; color:white; background:linear-gradient(135deg, var(--accent), #8b5cf6); }
   button.ghost { background:transparent; border:1px solid var(--line); color:var(--muted); }
   button.play { background:rgba(255,255,255,.07); color:var(--text); min-width:92px; }
-  button.rec { background:linear-gradient(135deg, #ef4444, #db2777); }
+  button.rec { background:linear-gradient(135deg, #b91c1c, #be185d); }
   button.big { padding:14px 22px; font-size:17px; }
   button:disabled { opacity:.45; cursor:not-allowed; }
   .pill { font-size:12px; font-weight:800; color:#34d399; letter-spacing:.06em; text-transform:uppercase; }
@@ -48,6 +48,11 @@
   .prep { margin-top:12px; padding:12px 14px; border-radius:10px; background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.35); color:#fde68a; font-size:14px; }
   .prep pre { margin:8px 0 0; max-height:110px; overflow:auto; font-size:12px; color:#cbd5e1; white-space:pre-wrap; }
   .foot { position:sticky; bottom:0; margin-top:30px; padding:16px 0; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; color:var(--dim); font-size:14px; background:linear-gradient(transparent, var(--bg) 35%); }
+  .access { margin-top:14px; padding:18px; border-radius:14px; background:rgba(99,102,241,.1); border:1.5px solid rgba(129,140,248,.45); }
+  .access h3 { margin:0 0 8px; font-size:18px; }
+  .access ol { margin:8px 0 12px; padding-left:22px; color:#cbd5e1; font-size:15px; }
+  .access li { margin:6px 0; }
+  .access a { color:#a5b4fc; font-weight:700; }
   .success { margin-top:16px; padding:20px; border-radius:14px; background:rgba(16,185,129,.12); border:1.5px solid rgba(52,211,153,.5); }
   .success h3 { margin:0 0 6px; font-size:22px; color:#34d399; }
   .success p { margin:0 0 14px; color:#cbd5e1; }
@@ -79,7 +84,7 @@
       <span>Cada critério de aceite aparece comprovado, de verdade, na aplicação rodando.</span>
       <span>Simples, rápido e sem complicação. Vamos começar?</span>
     </div>
-    <p class="hint">Leia o texto em voz alta, num lugar silencioso, com o seu tom natural. De 25 a 60 segundos é o ideal. Nada sai do seu computador.</p>
+    <p class="hint">Leia o texto em voz alta, num lugar <b>silencioso</b>, perto do microfone, com o seu tom natural (do jeito que você apresenta). De 20 a 40 segundos é o ideal. A gravação não sai do seu computador.</p>
     <div class="row">
       <button id="rec" class="rec big">● Gravar</button>
       <div class="meter"><i id="level"></i></div>
@@ -91,19 +96,30 @@
       <button id="redo" class="ghost" hidden>Gravar de novo</button>
     </div>
     <div class="prep" id="prep" hidden></div>
+    <div class="access" id="access" hidden>
+      <h3>🔓 Falta 1 passo (grátis, só uma vez neste computador)</h3>
+      <p class="hint" style="margin:0">O modelo que clona a sua voz é aberto, mas o autor pede um cadastro grátis antes do download.</p>
+      <ol>
+        <li><a href="https://huggingface.co/kyutai/pocket-tts" target="_blank" rel="noopener">Abra esta página</a>, entre (ou crie uma conta grátis) e clique em <b>Agree and access repository</b>.</li>
+        <li><a href="https://huggingface.co/settings/tokens/new?tokenType=read" target="_blank" rel="noopener">Crie um token de leitura</a> (qualquer nome) e copie o código que começa com <b>hf_</b>.</li>
+        <li>Cole aqui e clique em Liberar:</li>
+      </ol>
+      <div class="row" style="margin-top:0"><input id="token" type="text" placeholder="hf_..." autocomplete="off" spellcheck="false" style="flex:1;min-width:220px" /><button id="unlock">Liberar</button></div>
+      <p class="hint">O token fica só neste computador, na pasta padrão do Hugging Face.</p>
+    </div>
     <div class="msg" id="msg"></div>
   </div>
 
   <div class="foot">
     <span>A escolha vale para todos os projetos deste computador.</span>
-    <button class="big" id="done">✓ Pronto, voltar ao agente</button>
+    <button class="big" id="done">✓ Pronto, gerar o vídeo</button>
   </div>
 </main>
 <audio id="player" hidden></audio>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const MIN_SEC = 15, MAX_SEC = 120;
+  const MIN_SEC = 15, MAX_SEC = 60;
   let state = null, ctx, stream, node, source, chunks = [], sampleRate = 48000, startedAt = 0, timer = null, wavBlob = null, pendingSave = false;
 
   const api = async (url, opts) => { const r = await fetch(url, opts); const d = await r.json().catch(() => ({})); if (!r.ok || d.ok === false) throw new Error(d.error || r.statusText); return d; };
@@ -149,6 +165,7 @@
     renderPrep();
   }
   function renderPrep() {
+    $("access").hidden = !(state && state.needAccess);
     const s = state && state.setup;
     if (!s || (!s.running && !s.error)) { $("prep").hidden = true; return; }
     $("prep").hidden = false;
@@ -168,7 +185,7 @@
   }
   async function start() {
     if (state && !state.cloneReady && !(state.setup && state.setup.running)) { api("/prepare", { method: "POST" }).then(load).catch(() => {}); }
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } /* filtros do navegador deformam o timbre */ }); }
     catch (e) { say("Não consegui acessar o microfone. Libere a permissão no navegador e tente de novo.", "bad"); return; }
     ctx = new AudioContext(); sampleRate = ctx.sampleRate; chunks = []; wavBlob = null;
     source = ctx.createMediaStreamSource(stream); node = ctx.createScriptProcessor(4096, 1, 1);
@@ -203,6 +220,7 @@
         await load();
         if (state.cloneReady) break;
         if (state.setup && state.setup.error) throw new Error("a preparação do motor de voz falhou");
+        if (state.needAccess) { $("access").scrollIntoView({ behavior: "smooth", block: "center" }); say("Siga o passo 🔓 acima; depois clique em Salvar de novo.", "bad"); return; }
         if (!state.setup || !state.setup.running) await api("/prepare", { method: "POST" });
         say("Preparando o motor de voz (só na primeira vez). Assim que terminar, sua voz é salva sozinha…");
         await new Promise((r) => setTimeout(r, 3000));
@@ -228,6 +246,12 @@
     box.querySelector("#goNow").onclick = () => { clearInterval(t); $("done").click(); };
     box.querySelector("#stay").onclick = () => { clearInterval(t); box.remove(); };
   }
+  $("unlock").onclick = async () => {
+    const b = $("unlock"); b.disabled = true; b.textContent = "⏳ Liberando…";
+    try { await api("/hf-token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: $("token").value.trim() }) }); $("token").value = ""; say("Liberado! Agora é só salvar a sua voz.", "ok"); await load(); }
+    catch (e) { say("Não liberou: " + e.message, "bad"); }
+    finally { b.disabled = false; b.textContent = "Liberar"; }
+  };
   $("done").onclick = async () => { await api("/done", { method: "POST" }).catch(() => {}); document.body.innerHTML = '<main style="text-align:center;padding-top:120px"><h1>Tudo certo ✅</h1><p class="sub">Pode fechar esta aba e voltar ao agente.</p></main>'; };
   setInterval(() => { if (state && state.setup && state.setup.running) load().catch(() => {}); }, 4000);
   load().then(() => { if (location.hash === "#gravar") $("recCard").scrollIntoView({ behavior: "smooth" }); if (state.suggestName) $("name").value = state.suggestName; refresh(); }).catch((e) => ($("now").textContent = "Erro ao carregar: " + e.message));
