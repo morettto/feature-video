@@ -2,10 +2,11 @@
 
 ## 3.0.0
 
-- **A voz é perguntada antes do vídeo.** Sem voz escolhida, o `run all` para com `STATUS: NEEDS_VOICE` e o agente pergunta: a sua voz (gravar agora) ou uma voz pronta. A escolha fica salva para os próximos vídeos.
+- **A voz é sempre o primeiro passo.** O agente lista as vozes gravadas, a opção de gravar uma nova e as vozes prontas, espera a escolha e só então prepara o ambiente e gera o vídeo. Sem voz escolhida, o `run all` para com `STATUS: NEEDS_VOICE`.
 - **Voz clonada adaptativa ao hardware, sem login.** GPU NVIDIA (≥4 GB) ou CPU com ≥16 threads e ≥16 GB usam o **OmniVoice** (k2-fsa, Apache-2.0, 0,6B); o resto usa o **Pocket TTS** em ONNX int8 (Kyutai, leve). `voice engine <omni|pocket|auto>` força. Substitui Qwen3-TTS e OpenVoice (removidos do disco na atualização; as vozes gravadas ficam).
 - **Medido (protocolo Seed-TTS-Eval, verificador WavLM-large, contra a voz real do usuário):** OmniVoice 95% do teto real x real e 0% de palavras erradas; Pocket TTS 75% e 12% de palavras erradas antes da conferência. Na narração final do vídeo (OmniVoice), contra um trecho real nunca usado: SIM 0,756 (outro trecho real: 0,673), tom a 0,4 semitom do real, 0% de erro de acento. Escolhas medidas: 16 passos (10 já erra palavras), sem int8 (derrubava a fidelidade) e fp32 na GPU (nas GTX 16xx o fp16 foi 5,6x mais lento).
 - **Tempo, vídeo de 30 s do zero (gravação, voz, prints, render):** 2min56 no motor fiel (GTX 1660 Super); 5min18 no motor leve com só 4 threads (simulando notebook fraco).
+- Conferência entende números: "10%" ouvido = "dez por cento" no roteiro (sem refações nem avisos falsos).
 - **Fala conferida.** A referência da voz vem da transcrição exata do que a pessoa disse (Whisper large-v3-turbo). Cada cena (no motor leve, cada frase) é transcrita de novo, comparada letra a letra com acentos e refeita se divergir.
 - **Legenda colada na voz.** O tempo de cada palavra é medido pelo Whisper na fala final, com o texto exato do roteiro (`test_align.py` confere o alinhamento).
 - Sem código remoto em tempo de execução: modelos baixados uma vez em versão fixa e carregados offline (`use_kernels=False`, `HF_HUB_OFFLINE`).
