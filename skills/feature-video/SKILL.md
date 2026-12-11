@@ -14,7 +14,7 @@ Pedido do usuário (se vier vazio, use a mensagem que acionou a skill): $ARGUMEN
 
 ## Regras
 
-1. **Gratuito e local.** Vozes prontas: `edge-tts` (pt-BR). Voz do usuário: clonada no próprio PC pela skill (Pocket TTS). Proibido ElevenLabs, OpenAI TTS ou qualquer API paga.
+1. **Gratuito e local.** Vozes prontas: `edge-tts` (pt-BR). Voz do usuário: clonada no próprio PC pela skill (Pocket TTS em ONNX, sem login). Proibido ElevenLabs, OpenAI TTS ou qualquer API paga.
 2. **Isolamento.** Tudo fica em `.feature-video-studio/`. Não instale nada no projeto do usuário e não altere o código do app para "forçar" um critério.
 3. **Nada de mockups.** Cada critério roda no app de verdade, com assert real antes do `markEvent`. Critério que falha de verdade = pare e relate o bug com `tmp/raw/<id>.error.png`. Nunca gere vídeo dizendo que ele passou.
 4. **Voz só com consentimento.** Clone apenas a voz do próprio usuário ou de quem autorizou. Recuse clonar terceiros (famosos, colegas, clientes) e ofereça uma voz pronta.
@@ -33,7 +33,7 @@ Rode `node "<FV>" voice status --json`.
 - `"chosen": true` → a voz já foi escolhida antes (`label` diz qual). Siga, e cite a voz em uma linha ("Vou narrar com a sua voz clonada 'moretto'").
 - `"chosen": false` → **pergunte ao usuário antes de qualquer outra coisa** (use a ferramenta de pergunta se houver), com as opções: **"Minha voz (gravar agora, ~30 s)"**, uma opção por voz clonada que já existir (`clones`), **"Antonio (masculina)"** e **"Francisca (feminina)"**.
   - Voz pronta ou clonada existente: `node "<FV>" voice use <antonio|francisca|nome>`.
-  - "Minha voz": rode `node "<FV>" voice record` **em segundo plano** (o comando fica aberto até o usuário clicar em "Pronto"). Ele abre o estúdio de voz no navegador e imprime `VOICE_URL: http://localhost:...`: mande essa URL ao usuário em uma linha ("Abri o estúdio de voz: leia o texto da tela e clique em Salvar"), caso o navegador não tenha aberto sozinho. Na primeira vez a página instala o motor de voz e pode pedir um passo único de liberação gratuita do modelo (conta Hugging Face + token): a própria página explica, o usuário faz lá. Continue os Passos 2 a 4 enquanto ele grava; antes do `run all`, espere o comando terminar e confira `voice status --json` (`chosen: true`).
+  - "Minha voz": rode `node "<FV>" voice record` **em segundo plano** (o comando fica aberto até o usuário clicar em "Pronto"). Ele abre o estúdio de voz no navegador e imprime `VOICE_URL: http://localhost:...`: mande essa URL ao usuário em uma linha ("Abri o estúdio de voz: leia o texto da tela e clique em Salvar"), caso o navegador não tenha aberto sozinho. Na primeira vez a página instala sozinha o motor de voz (~250 MB, sem conta nem login). Continue os Passos 2 a 4 enquanto ele grava; antes do `run all`, espere o comando terminar e confira `voice status --json` (`chosen: true`).
 - Pedido para trocar de voz a qualquer momento: `node "<FV>" voice` (mesmo estúdio) ou `voice use <nome>`.
 - Arquivo de áudio fornecido pelo usuário: confirme que a voz é dele (ou autorizada) e rode `node "<FV>" voice clone "<arquivo>" --name <nome> --consent`.
 

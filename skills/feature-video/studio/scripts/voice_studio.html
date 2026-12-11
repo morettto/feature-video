@@ -48,11 +48,6 @@
   .prep { margin-top:12px; padding:12px 14px; border-radius:10px; background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.35); color:#fde68a; font-size:14px; }
   .prep pre { margin:8px 0 0; max-height:110px; overflow:auto; font-size:12px; color:#cbd5e1; white-space:pre-wrap; }
   .foot { position:sticky; bottom:0; margin-top:30px; padding:16px 0; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; color:var(--dim); font-size:14px; background:linear-gradient(transparent, var(--bg) 35%); }
-  .access { margin-top:14px; padding:18px; border-radius:14px; background:rgba(99,102,241,.1); border:1.5px solid rgba(129,140,248,.45); }
-  .access h3 { margin:0 0 8px; font-size:18px; }
-  .access ol { margin:8px 0 12px; padding-left:22px; color:#cbd5e1; font-size:15px; }
-  .access li { margin:6px 0; }
-  .access a { color:#a5b4fc; font-weight:700; }
   .success { margin-top:16px; padding:20px; border-radius:14px; background:rgba(16,185,129,.12); border:1.5px solid rgba(52,211,153,.5); }
   .success h3 { margin:0 0 6px; font-size:22px; color:#34d399; }
   .success p { margin:0 0 14px; color:#cbd5e1; }
@@ -96,17 +91,6 @@
       <button id="redo" class="ghost" hidden>Gravar de novo</button>
     </div>
     <div class="prep" id="prep" hidden></div>
-    <div class="access" id="access" hidden>
-      <h3>🔓 Falta 1 passo (grátis, só uma vez neste computador)</h3>
-      <p class="hint" style="margin:0">O modelo que clona a sua voz é aberto, mas o autor pede um cadastro grátis antes do download.</p>
-      <ol>
-        <li><a href="https://huggingface.co/kyutai/pocket-tts" target="_blank" rel="noopener">Abra esta página</a>, entre (ou crie uma conta grátis) e clique em <b>Agree and access repository</b>.</li>
-        <li><a href="https://huggingface.co/settings/tokens/new?tokenType=read" target="_blank" rel="noopener">Crie um token de leitura</a> (qualquer nome) e copie o código que começa com <b>hf_</b>.</li>
-        <li>Cole aqui e clique em Liberar:</li>
-      </ol>
-      <div class="row" style="margin-top:0"><input id="token" type="text" placeholder="hf_..." autocomplete="off" spellcheck="false" style="flex:1;min-width:220px" /><button id="unlock">Liberar</button></div>
-      <p class="hint">O token fica só neste computador, na pasta padrão do Hugging Face.</p>
-    </div>
     <div class="msg" id="msg"></div>
   </div>
 
@@ -165,7 +149,6 @@
     renderPrep();
   }
   function renderPrep() {
-    $("access").hidden = !(state && state.needAccess);
     const s = state && state.setup;
     if (!s || (!s.running && !s.error)) { $("prep").hidden = true; return; }
     $("prep").hidden = false;
@@ -220,7 +203,6 @@
         await load();
         if (state.cloneReady) break;
         if (state.setup && state.setup.error) throw new Error("a preparação do motor de voz falhou");
-        if (state.needAccess) { $("access").scrollIntoView({ behavior: "smooth", block: "center" }); say("Siga o passo 🔓 acima; depois clique em Salvar de novo.", "bad"); return; }
         if (!state.setup || !state.setup.running) await api("/prepare", { method: "POST" });
         say("Preparando o motor de voz (só na primeira vez). Assim que terminar, sua voz é salva sozinha…");
         await new Promise((r) => setTimeout(r, 3000));
@@ -246,15 +228,9 @@
     box.querySelector("#goNow").onclick = () => { clearInterval(t); $("done").click(); };
     box.querySelector("#stay").onclick = () => { clearInterval(t); box.remove(); };
   }
-  $("unlock").onclick = async () => {
-    const b = $("unlock"); b.disabled = true; b.textContent = "⏳ Liberando…";
-    try { await api("/hf-token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: $("token").value.trim() }) }); $("token").value = ""; say("Liberado! Agora é só salvar a sua voz.", "ok"); await load(); }
-    catch (e) { say("Não liberou: " + e.message, "bad"); }
-    finally { b.disabled = false; b.textContent = "Liberar"; }
-  };
   $("done").onclick = async () => { await api("/done", { method: "POST" }).catch(() => {}); document.body.innerHTML = '<main style="text-align:center;padding-top:120px"><h1>Tudo certo ✅</h1><p class="sub">Pode fechar esta aba e voltar ao agente.</p></main>'; };
   setInterval(() => { if (state && state.setup && state.setup.running) load().catch(() => {}); }, 4000);
-  load().then(() => { if (location.hash === "#gravar") $("recCard").scrollIntoView({ behavior: "smooth" }); if (state.suggestName) $("name").value = state.suggestName; refresh(); }).catch((e) => ($("now").textContent = "Erro ao carregar: " + e.message));
+  load().then(() => { if (!state.cloneReady && !(state.setup && state.setup.running)) api("/prepare", { method: "POST" }).then(load).catch(() => {}); /* motor leve: ja prepara enquanto a pessoa le a tela */ if (location.hash === "#gravar") $("recCard").scrollIntoView({ behavior: "smooth" }); if (state.suggestName) $("name").value = state.suggestName; refresh(); }).catch((e) => ($("now").textContent = "Erro ao carregar: " + e.message));
 })();
 </script>
 </body>

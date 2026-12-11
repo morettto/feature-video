@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-voice_clone.py - voz clonada 100% local, leve e gratuita para o /feature-video.
+voice_clone.py - voz clonada 100% local, leve, gratuita e SEM LOGIN para o /feature-video.
 
-Motor: Pocket TTS (Kyutai, codigo MIT, pesos CC-BY-4.0). Modelo de ~100M parametros que roda
-mais rapido que o tempo real em 1 ou 2 nucleos de CPU e fala portugues direto com a voz da pessoa
-(timbre, ritmo e entonacao), a partir de uma gravacao de 15 a 30 s.
+Motor: Pocket TTS (Kyutai, ~100M parametros) em ONNX int8 (exportacao KevinAHM/pocket-tts-onnx,
+CC-BY-4.0), rodando com onnxruntime em 2 nucleos de CPU, mais rapido que o tempo real. Fala
+portugues direto com a voz da pessoa (timbre, ritmo e entonacao) a partir de 15 a 30 s gravados.
 
-Consistencia: a "impressao" da voz e calculada UMA vez (voices/<nome>/voice.safetensors) e todas
-as cenas usam a mesma, com semente fixa. Nunca ha troca silenciosa de motor.
-
-Roda no ambiente de voz compartilhado (~/.feature-video/voice-pocket), criado por
-`node <skill>/scripts/fv.mjs voice setup`. Normalmente voce usa os comandos `fv voice ...`.
+Consistencia: a impressao da voz e calculada UMA vez (voices/<nome>/voice.npy); toda cena usa
+a mesma, com semente fixa, uma frase por vez (fim de frase limpo). Nunca troca de motor.
 
   python voice_clone.py check                    estado em JSON
-  python voice_clone.py fetch                    baixa o modelo pt (sai com 10 se faltar liberar o acesso)
-  python voice_clone.py login                    le um token do Hugging Face no stdin, salva e baixa
+  python voice_clone.py fetch                    baixa o modelo pt (~165 MB, versao fixa, sha256 conferido)
   python voice_clone.py create --name eu --audio ref.wav --consent "texto"
   python voice_clone.py speak --name eu --jobs jobs.json
   python voice_clone.py remove --name eu
@@ -23,17 +19,18 @@ Roda no ambiente de voz compartilhado (~/.feature-video/voice-pocket), criado po
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
 import time
-import warnings
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-if sys.platform == "win32":  # WMI lenta em alguns Windows trava platform.machine() (e o import do torch) por ~80s
+if sys.platform == "win32":  # WMI lenta em alguns Windows trava platform.machine() por ~80s
     import platform as _platform
 
     _platform._wmi = None  # type: ignore[attr-defined]
@@ -44,20 +41,32 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-warnings.filterwarnings("ignore")
-os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 
 FV_HOME = Path(os.environ.get("FV_HOME") or Path.home() / ".feature-video")
 VOICES_DIR = FV_HOME / "voices"
-LANGUAGE = "portuguese"
-ENGINE = "pocket-tts"
+ENGINE = "pocket-onnx"
+REPO = "KevinAHM/pocket-tts-onnx"
+REVISION = "58a6d00cf13d239b6748cb0769f35c580a8f606c"  # versao fixa: o modelo nunca muda sozinho
+BUNDLE = "portuguese"
+MODEL_DIR = Path(os.environ.get("FV_POCKET_DIR") or FV_HOME / "models" / f"pocket-onnx-{BUNDLE}-{REVISION[:8]}")
+FILES = {
+    "bundle.json": "389ab9d942f044a6a71d04e86ba89b100dee21ed91ca9d099b19ac45b122d242",
+    "tokenizer.model": "3aa51309c55f114771c156aaeb86f6fc325991364aa3c38af74aecf1cbd0fade",
+    "bos_before_voice.npy": "9396378d581d63554cc30f2861e5d5b825650ff3dd3594a9ddc73d18df0973f1",
+    "mimi_encoder.onnx": "189d737f150a3d72be0818235c2b42f921cb1ad39107d11bb2e7f605fbdc7bc5",
+    "text_conditioner.onnx": "693523a9b8e8853a7130676fd0e8189939255411700f0207664715226a26c409",
+    "flow_lm_main_int8.onnx": "119e5ce926cadc273508565143c86a7a9cd86450fa99cad6a37a79ba50f9db02",
+    "flow_lm_flow_int8.onnx": "53c50fc75f892687920c316513715bfbefbdb3b7642786e287c7971df53edb26",
+    "mimi_decoder_int8.onnx": "691f89f074585c828914cecd5396e30e0e2a14dbfa4890bd1b5806d303daeb4e",
+}
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MIN_REF_SEC = 8.0
 GOOD_REF_SEC = 20.0
+REF_MAX_SEC = 30.0
 SEED = 20260101  # mesma semente em toda cena: mesma voz, mesmo jeito de falar
-MODEL_PAGE = "https://huggingface.co/kyutai/pocket-tts"
-NO_ACCESS = 10  # codigo de saida: falta liberar o modelo de clonagem no Hugging Face
+TEMPERATURE = 0.3  # padrao oficial do Pocket TTS
 
 
 def log(msg: str) -> None:
@@ -69,80 +78,90 @@ def fail(msg: str, code: int = 1) -> None:
     sys.exit(code)
 
 
-def threads() -> int:
-    # Leve de proposito: 2 nucleos bastam (mais rapido que o tempo real) e o PC continua livre.
-    return max(1, min(int(os.environ.get("FV_VOICE_THREADS") or 2), os.cpu_count() or 1))
+# --------------------------------------------------------------------------- #
+# modelo                                                                      #
+# --------------------------------------------------------------------------- #
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
-def load_model() -> Any:
-    import torch
-    from pocket_tts import TTSModel
+def model_ready() -> bool:
+    return (MODEL_DIR / ".ok").is_file() and all((MODEL_DIR / n).is_file() for n in FILES)
 
-    torch.set_num_threads(threads())
-    return TTSModel.load_model(language=LANGUAGE)
+
+def cmd_fetch() -> int:
+    if model_ready():
+        log("modelo de voz ja baixado")
+        return 0
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    endpoint = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
+    log("baixando o modelo de voz em portugues (~165 MB, so na primeira vez, sem login)...")
+    for name, digest in FILES.items():
+        dest = MODEL_DIR / name
+        if dest.is_file() and sha256(dest) == digest:
+            continue
+        url = f"{endpoint}/{REPO}/resolve/{REVISION}/onnx/{BUNDLE}/{name}"
+        err: Exception | None = None
+        for attempt in range(3):
+            try:
+                tmp = dest.with_suffix(dest.suffix + ".part")
+                req = urllib.request.Request(url, headers={"User-Agent": "feature-video-skill"})
+                with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as fh:
+                    while chunk := resp.read(1 << 20):
+                        fh.write(chunk)
+                if sha256(tmp) != digest:
+                    tmp.unlink(missing_ok=True)
+                    raise ValueError("arquivo corrompido (sha256 diferente)")
+                tmp.replace(dest)
+                err = None
+                break
+            except Exception as exc:
+                err = exc
+                time.sleep(2 * (attempt + 1))
+        if err is not None:
+            fail(f"nao consegui baixar {name} ({err}). Sem acesso ao huggingface.co? Defina HF_ENDPOINT para um espelho.")
+        log(f"  {name} ok")
+    (MODEL_DIR / ".ok").write_text(REVISION, encoding="utf-8")
+    log("modelo de voz pronto")
+    return 0
+
+
+def load_engine() -> Any:
+    from pocket_onnx import PocketOnnx, default_threads
+
+    if not model_ready():
+        fail("modelo de voz nao baixado. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
+    return PocketOnnx(MODEL_DIR, temperature=TEMPERATURE, threads=default_threads())
 
 
 # --------------------------------------------------------------------------- #
-# audio (so numpy/scipy: sem librosa)                                         #
+# audio (so numpy/scipy)                                                      #
 # --------------------------------------------------------------------------- #
 
-def read_wav(path: Path) -> tuple[Any, int]:
-    import numpy as np
-    from scipy.io import wavfile
-
-    sr, a = wavfile.read(str(path))
-    a = np.asarray(a)
-    if a.dtype.kind == "i":
-        a = a.astype(np.float32) / float(np.iinfo(a.dtype).max)
-    elif a.dtype.kind == "u":
-        a = (a.astype(np.float32) - 128.0) / 128.0
-    a = a.astype(np.float32)
-    if a.ndim > 1:
-        a = a.mean(axis=1)
-    return a, int(sr)
-
-
-def speech_frames(a: Any, sr: int, top_db: float = 35.0) -> Any:
-    """Mascara de quadros de 20 ms com fala (energia ate top_db abaixo do pico)."""
+def speech_mask(a: Any, sr: int, top_db: float = 35.0) -> tuple[Any, int]:
     import numpy as np
 
     hop = max(1, int(0.02 * sr))
     n = len(a) // hop
     if n == 0:
         return np.zeros(0, dtype=bool), hop
-    rms = np.sqrt(np.mean(a[: n * hop].reshape(n, hop) ** 2, axis=1) + 1e-12)
-    db = 20 * np.log10(rms)
+    db = 20 * np.log10(np.sqrt(np.mean(a[: n * hop].reshape(n, hop) ** 2, axis=1)) + 1e-9)
     return db > db.max() - top_db, hop
 
 
-def trim_speech(a: Any, sr: int) -> tuple[Any, float, float]:
-    """Fica so com a fala principal (descarta ruido solto depois de pausa longa no fim).
-    Devolve (audio, inicio da fala, fim da fala) em segundos."""
+def speech_bounds(a: Any, sr: int) -> tuple[float, float]:
     import numpy as np
 
-    mask, hop = speech_frames(a, sr)
+    mask, hop = speech_mask(a, sr)
     idx = np.flatnonzero(mask)
-    if len(idx) == 0:
-        return a, 0.0, len(a) / sr
-    gap = int(0.9 / 0.02)
-    groups = np.split(idx, np.flatnonzero(np.diff(idx) > gap) + 1)
-    main = max(groups, key=len)
-    s0, e0 = int(main[0]) * hop, min(len(a), (int(main[-1]) + 1) * hop)
-    s, e = max(0, s0 - int(0.06 * sr)), min(len(a), e0 + int(0.14 * sr))
-    y = np.asarray(a[s:e], dtype=np.float32).copy()
-    f = min(int(0.09 * sr), len(y))
-    if f:
-        y[-f:] *= np.linspace(1, 0, f, dtype=np.float32) ** 2
-    fi = min(int(0.01 * sr), len(y))
-    if fi:
-        y[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)
-    y = np.concatenate([y, np.zeros(int(0.35 * sr), dtype=np.float32)])
-    return y, (s0 - s) / sr, (e0 - s) / sr
-
-
-def speech_seconds(a: Any, sr: int) -> float:
-    mask, hop = speech_frames(a, sr)
-    return float(mask.sum()) * hop / sr
+    if not len(idx):
+        return 0.0, len(a) / sr
+    return idx[0] * hop / sr, (idx[-1] + 1) * hop / sr
 
 
 # --------------------------------------------------------------------------- #
@@ -167,20 +186,34 @@ def list_voices() -> list[dict[str, Any]]:
     return out
 
 
-def voice_state(model: Any, name: str) -> Any:
-    """Impressao da voz: calculada uma vez a partir de reference.wav e guardada em voice.safetensors."""
-    from pocket_tts import export_model_state
+def reference_audio(engine: Any, wav: Path) -> Any:
+    """Referencia limpa: comeca na primeira palavra, ate 30 s, volume normalizado."""
+    import numpy as np
+
+    a = engine.load_wav(wav)
+    mask, hop = speech_mask(a, engine.sample_rate)
+    idx = np.flatnonzero(mask)
+    if not len(idx):
+        fail("a gravacao esta muda. Confira o microfone e grave de novo.")
+    start = max(0, idx[0] * hop - int(0.1 * engine.sample_rate))
+    a = a[start : start + int(REF_MAX_SEC * engine.sample_rate)]
+    return (a * (0.9 / max(float(np.max(np.abs(a))), 1e-6))).astype(np.float32)
+
+
+def voice_embedding(engine: Any, name: str) -> Any:
+    """Impressao da voz: calculada uma vez a partir de reference.wav e guardada em voice.npy."""
+    import numpy as np
 
     d = voice_dir(name)
-    st = d / "voice.safetensors"
-    if st.is_file():
-        return model.get_state_for_audio_prompt(str(st))
+    cached = d / f"voice-{REVISION[:8]}.npy"
+    if cached.is_file():
+        return np.load(cached)
     ref = d / "reference.wav"
     if not ref.is_file():
         fail(f"a voz '{name}' nao existe. Vozes: {', '.join(v['name'] for v in list_voices()) or 'nenhuma'}", 4)
-    state = model.get_state_for_audio_prompt(ref, truncate=True)
-    export_model_state(state, str(st))
-    return state
+    emb = engine.encode_voice(reference_audio(engine, ref))
+    np.save(cached, emb)
+    return emb
 
 
 # --------------------------------------------------------------------------- #
@@ -190,41 +223,19 @@ def voice_state(model: Any, name: str) -> Any:
 def cmd_check() -> int:
     info: dict[str, Any] = {"python": sys.version.split()[0], "fvHome": str(FV_HOME), "engine": ENGINE}
     try:
-        import pocket_tts  # noqa: F401
-        import torch
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        import scipy  # noqa: F401
+        import sentencepiece  # noqa: F401
 
         info["deps"] = True
-        info["torch"] = torch.__version__
     except Exception as exc:
         info["deps"] = False
         info["depsError"] = f"{type(exc).__name__}: {exc}"
+    info["model"] = model_ready()
     info["voices"] = list_voices()
     print(json.dumps(info, ensure_ascii=False))
     return 0
-
-
-def cmd_fetch() -> int:
-    log("baixando o modelo de voz em portugues (~250 MB, so na primeira vez)...")
-    t0 = time.time()
-    model = load_model()
-    if not model.has_voice_cloning:
-        log("falta liberar o modelo de clonagem (gratis, uma vez por computador):")
-        log(f"  1) entre em {MODEL_PAGE} com uma conta gratuita e aceite os termos;")
-        log("  2) crie um token de leitura em https://huggingface.co/settings/tokens e cole no seletor de voz.")
-        return NO_ACCESS
-    log(f"modelo de voz pronto em {time.time() - t0:.0f}s")
-    return 0
-
-
-def cmd_login() -> int:
-    token = sys.stdin.readline().strip()
-    if not re.fullmatch(r"hf_[A-Za-z0-9]{20,}", token):
-        fail("token invalido: ele comeca com hf_ (copie de https://huggingface.co/settings/tokens)")
-    from huggingface_hub import login
-
-    login(token=token, add_to_git_credential=False)
-    log("token salvo neste computador")
-    return cmd_fetch()
 
 
 def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> int:
@@ -235,34 +246,23 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
         fail("nome invalido: use letras minusculas, numeros, - ou _ (ex.: moretto)")
     if not consent.strip():
         fail("falta o consentimento: a voz precisa ser sua ou de alguem que autorizou o uso.")
-    parts, sr = [], 0
-    for p in audio_paths:
-        a, s = read_wav(Path(p))
-        if sr and s != sr:
-            fail("as gravacoes tem taxas diferentes; envie uma so")
-        sr = s
-        parts.append(a)
-    full = np.concatenate(parts)
+    engine = load_engine()
+    sr = engine.sample_rate
+    full = np.concatenate([engine.load_wav(Path(p)) for p in audio_paths])
     if float(np.max(np.abs(full)) if len(full) else 0) < 0.02:
         fail("a gravacao esta muda ou baixa demais. Confira o microfone e grave de novo.")
-    speech = speech_seconds(full, sr)
+    mask, hop = speech_mask(full, sr)
+    speech = float(mask.sum()) * hop / sr
     if speech < MIN_REF_SEC:
         fail(f"so ha {speech:.1f}s de fala; grave de 15 a 30 segundos falando normalmente.")
-    t0 = time.time()
-    model = load_model()
-    if not model.has_voice_cloning:
-        fail("o modelo de clonagem ainda nao foi liberado. Abra o seletor de voz (fv voice) e siga o passo 'Liberar'.", NO_ACCESS)
-    # Referencia: ate 30 s de audio, sem silencio no comeco, volume normalizado.
-    mask, hop = speech_frames(full, sr)
-    first = int(np.flatnonzero(mask)[0]) * hop
-    ref = full[max(0, first - int(0.1 * sr)) : max(0, first - int(0.1 * sr)) + 30 * sr]
-    ref = ref * (0.9 / max(float(np.max(np.abs(ref))), 1e-6))
     d = voice_dir(name)
     d.mkdir(parents=True, exist_ok=True)
-    for old in ("voice.safetensors", "se.pt", "preview.mp3", "preview-natural.mp3"):
-        (d / old).unlink(missing_ok=True)
-    wavfile.write(str(d / "reference.wav"), sr, (ref * 32767).astype(np.int16))
-    voice_state(model, name)
+    for old in d.iterdir():
+        if old.name != "reference.wav" and old.suffix in {".npy", ".pt", ".safetensors", ".mp3"}:
+            old.unlink(missing_ok=True)
+    wavfile.write(str(d / "reference.wav"), sr, (np.clip(full, -1, 1) * 32767).astype(np.int16))
+    t0 = time.time()
+    voice_embedding(engine, name)
     quality = "otima" if speech >= GOOD_REF_SEC else "boa"
     profile = {
         "name": name,
@@ -283,39 +283,35 @@ def cmd_speak(name: str, jobs_file: str) -> int:
     """Fala cada texto com a voz da pessoa. jobs: [{id, text, expectSec, dst}].
     Escreve <jobs>.result.json com {id: {ok, speechStart, speechEnd, duration}}."""
     import numpy as np
-    import torch
     from scipy.io import wavfile
 
     jobs = json.loads(Path(jobs_file).read_text(encoding="utf-8"))
     t0 = time.time()
-    model = load_model()
-    if not model.has_voice_cloning and not (voice_dir(name) / "voice.safetensors").is_file():
-        fail("o modelo de clonagem ainda nao foi liberado. Rode: node <skill>/scripts/fv.mjs voice", NO_ACCESS)
-    state = voice_state(model, name)
-    sr = model.sample_rate
-    log(f"voz '{name}' carregada em {time.time() - t0:.0f}s ({threads()} nucleo(s))")
+    engine = load_engine()
+    voice = engine.voice_state(voice_embedding(engine, name))
+    sr = engine.sample_rate
+    log(f"voz '{name}' carregada em {time.time() - t0:.0f}s")
     results: dict[str, Any] = {}
     for job in jobs:
         jid, text, expect = str(job["id"]), str(job["text"]), float(job.get("expectSec") or 0)
         best = None
         for attempt in range(3):
             t1 = time.time()
-            torch.manual_seed(SEED + attempt)
-            audio = model.generate_audio(state, text).numpy().astype(np.float32)
-            y, s0, s1 = trim_speech(audio, sr)
+            y = engine.generate(text, voice, seed=SEED + 1000 * attempt)
+            s0, s1 = speech_bounds(y, sr)
             speech = s1 - s0
-            ok = not expect or 0.6 * expect <= speech <= 1.8 * expect
+            ok = bool(len(y)) and (not expect or 0.6 * expect <= speech <= 1.8 * expect)
             log(f"{jid}: {speech:.1f}s de fala em {time.time() - t1:.1f}s" + ("" if ok else " (duracao estranha, refazendo)"))
-            if best is None or abs(speech - expect) < abs(best[3] - expect):
-                best = (y, s0, s1, speech)
+            if best is None or abs(speech - expect) < abs(best[2] - expect):
+                best = (y, s0, speech)
             if ok:
                 break
-        y, s0, s1, speech = best
-        peak = float(np.max(np.abs(y))) or 1.0
-        y = y * min(1.0, 0.95 / peak)
+        y, s0, speech = best
+        y = np.concatenate([y, np.zeros(int(0.35 * sr), dtype=np.float32)])
+        y = y * min(1.0, 0.95 / (float(np.max(np.abs(y))) or 1.0))
         Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
         wavfile.write(str(job["dst"]), sr, (y * 32767).astype(np.int16))
-        results[jid] = {"ok": True, "speechStart": round(s0, 3), "speechEnd": round(s1, 3), "duration": round(len(y) / sr, 3)}
+        results[jid] = {"ok": bool(len(y)), "speechStart": round(s0, 3), "speechEnd": round(s0 + speech, 3), "duration": round(len(y) / sr, 3)}
     Path(jobs_file + ".result.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return 0
 
@@ -332,11 +328,10 @@ def cmd_remove(name: str) -> int:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Voz clonada local (Pocket TTS) do /feature-video")
+    ap = argparse.ArgumentParser(description="Voz clonada local (Pocket TTS ONNX) do /feature-video")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     sub.add_parser("fetch")
-    sub.add_parser("login")
     c = sub.add_parser("create")
     c.add_argument("--name", required=True)
     c.add_argument("--audio", action="append", required=True)
@@ -348,18 +343,14 @@ def main() -> None:
     r = sub.add_parser("remove")
     r.add_argument("--name", required=True)
     a = ap.parse_args()
-    if a.cmd == "check":
-        sys.exit(cmd_check())
-    if a.cmd == "fetch":
-        sys.exit(cmd_fetch())
-    if a.cmd == "login":
-        sys.exit(cmd_login())
-    if a.cmd == "create":
-        sys.exit(cmd_create(a.name, a.audio, a.consent, a.source))
-    if a.cmd == "speak":
-        sys.exit(cmd_speak(a.name, a.jobs))
-    if a.cmd == "remove":
-        sys.exit(cmd_remove(a.name))
+    handlers = {
+        "check": cmd_check,
+        "fetch": cmd_fetch,
+        "create": lambda: cmd_create(a.name, a.audio, a.consent, a.source),
+        "speak": lambda: cmd_speak(a.name, a.jobs),
+        "remove": lambda: cmd_remove(a.name),
+    }
+    sys.exit(handlers[a.cmd]())
 
 
 if __name__ == "__main__":

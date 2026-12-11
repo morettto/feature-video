@@ -416,7 +416,7 @@ def clone_key(name: str) -> str:
             f"[tts] ERRO: a voz clonada '{name}' nao existe neste computador. "
             "Rode `node <skill>/scripts/fv.mjs voice` para gravar ou escolher outra voz."
         )
-    return f"{name}@{created}#pocket"
+    return f"{name}@{created}#onnx"
 
 
 def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str, str]) -> int:

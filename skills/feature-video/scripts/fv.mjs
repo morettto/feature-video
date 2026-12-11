@@ -868,7 +868,7 @@ function voiceGate(ctx) {
   if (!info.ready) {
     const code = voiceSetup(ctx);
     if (code !== 0) {
-      out(`\nA voz clonada ainda nao esta pronta. Rode node ${fv} voice e siga o passo indicado na pagina.`);
+      out(`\nA voz clonada ainda nao esta pronta: rode node ${fv} voice setup e veja a mensagem.`);
       out("STATUS: NEEDS_VOICE");
       return 4;
     }
@@ -957,11 +957,11 @@ async function run(ctx, stepName, extra, opts) {
 }
 
 /* ------------------------------------------------------------------ */
-/* voz clonada (Pocket TTS: local, leve e gratuito)                    */
+/* voz clonada (Pocket TTS em ONNX: local, leve, gratuito, sem login)  */
 /* ------------------------------------------------------------------ */
 
 const FV_HOME = process.env.FV_HOME || path.join(os.homedir(), ".feature-video");
-const VOICE_VENV = path.join(FV_HOME, "voice-pocket");
+const VOICE_VENV = path.join(FV_HOME, "voice-onnx");
 const voicePython = () => (IS_WIN ? path.join(VOICE_VENV, "Scripts", "python.exe") : path.join(VOICE_VENV, "bin", "python"));
 const fvConfigPath = () => path.join(FV_HOME, "config.json");
 const fvConfig = () => readJson(fvConfigPath()) ?? {};
@@ -984,7 +984,6 @@ function voiceScriptsDir(ctx) {
 }
 
 const READY_MARK = () => path.join(FV_HOME, "voice-ready.json");
-const NO_ACCESS = 10; // voice_clone.py: falta liberar o modelo de clonagem no Hugging Face
 
 /** Checagem instantanea (sem subir o Python). */
 function voiceQuick() {
@@ -997,8 +996,8 @@ function voiceQuick() {
     }
   }
   const mark = readJson(READY_MARK());
-  const deps = !!mark && mark.engine === "pocket" && exists(voicePython());
-  return { deps, access: deps ? mark.access === true : null, ready: deps && mark.access === true, voices };
+  const ready = !!mark && mark.engine === "onnx" && exists(voicePython());
+  return { deps: ready, ready, voices };
 }
 
 function voiceScript(ctx) {
@@ -1009,16 +1008,23 @@ function voicePy(ctx, args, opts = {}) {
   return live(voicePython(), [voiceScript(ctx), ...args], { env: voiceEnv(), ...opts });
 }
 
-/** Restos da versao antiga (OpenVoice + Qwen, ~3 GB): caches da propria skill, nunca as vozes gravadas. */
+/** Restos de motores antigos (OpenVoice, Qwen, torch: ~3 GB): caches da propria skill, nunca as vozes gravadas. */
 function removeOldVoiceEngine() {
-  const old = [path.join(FV_HOME, "voice-venv"), path.join(FV_HOME, "models"), path.join(FV_HOME, "voice-setup.log")];
+  const models = path.join(FV_HOME, "models");
+  const old = [
+    path.join(FV_HOME, "voice-venv"),
+    path.join(FV_HOME, "voice-pocket"),
+    path.join(FV_HOME, "voice-setup.log"),
+    path.join(FV_HOME, "voice-pocket-setup.log"),
+    ...(exists(models) ? fs.readdirSync(models).filter((n) => /^(openvoice|Qwen3)/i.test(n)).map((n) => path.join(models, n)) : []),
+  ];
   const found = old.filter(exists);
   if (!found.length) return;
   for (const p of found) fs.rmSync(p, { recursive: true, force: true });
   out(`   removido o motor de voz antigo (OpenVoice/Qwen): ${found.map((p) => path.basename(p)).join(", ")}`);
 }
 
-/** Instala o motor de voz (uma vez por computador). 0 = pronto, 10 = falta liberar o acesso ao modelo. */
+/** Instala o motor de voz (uma vez por computador, ~250 MB no total, sem conta nem login). */
 function voiceSetup(ctx) {
   out("\n/feature-video :: preparando a voz clonada (uma vez por computador, serve para todos os projetos)");
   if (!voiceScriptsDir(ctx)) {
@@ -1026,11 +1032,11 @@ function voiceSetup(ctx) {
     return 1;
   }
   const sys = findSystemPython();
-  if (!sys || Number(sys.version.split(".")[1]) < 10) {
-    out(`!! precisa do Python 3.10+. Peca permissao ao usuario e rode: node ${fvRef(ctx)} install-system python`);
+  if (!sys) {
+    out(`!! precisa do Python 3.9+. Peca permissao ao usuario e rode: node ${fvRef(ctx)} install-system python`);
     return 3;
   }
-  out("\n[1/2] Ambiente Python da voz (torch CPU + pocket-tts, ~1 GB so na 1a vez)");
+  out("\n[1/2] Ambiente Python da voz (onnxruntime, ~80 MB)");
   if (!exists(voicePython())) {
     fs.mkdirSync(FV_HOME, { recursive: true });
     if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
@@ -1040,24 +1046,18 @@ function voiceSetup(ctx) {
       return 3;
     }
   }
-  if (sh(voicePython(), ["-c", "import pocket_tts"], { env: voiceEnv() }).status !== 0) {
-    // Linux: a roda CPU do torch tem ~200 MB (a padrao traz CUDA, ~3 GB). Windows/macOS: o PyPI ja e CPU.
-    const extra = process.platform === "linux" ? ["--extra-index-url", "https://download.pytorch.org/whl/cpu"] : [];
-    const code = live(voicePython(), ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "pocket-tts", ...extra]);
+  if (sh(voicePython(), ["-c", "import onnxruntime, sentencepiece, scipy, numpy"], { env: voiceEnv() }).status !== 0) {
+    const code = live(voicePython(), ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "onnxruntime", "sentencepiece", "scipy", "numpy"]);
     if (code !== 0) {
       out("!! falhou ao instalar o motor de voz. Verifique a internet e rode `voice setup` de novo.");
       return 1;
     }
   }
-  out("\n[2/2] Modelo de voz em portugues");
+  out("\n[2/2] Modelo de voz em portugues (~165 MB, sem login)");
   const code = voicePy(ctx, ["fetch"]);
-  if (code !== 0 && code !== NO_ACCESS) return code;
-  writeJson(READY_MARK(), { engine: "pocket", access: code === 0, at: new Date().toISOString() });
+  if (code !== 0) return code;
+  writeJson(READY_MARK(), { engine: "onnx", at: new Date().toISOString() });
   removeOldVoiceEngine();
-  if (code === NO_ACCESS) {
-    out(`\nFALTA 1 PASSO (gratis, uma vez): liberar o modelo de clonagem. Rode \`node ${fvRef(ctx)} voice\` e siga o passo "Liberar" na pagina.`);
-    return NO_ACCESS;
-  }
   out("\nOK - voz clonada pronta.");
   return 0;
 }
@@ -1164,7 +1164,7 @@ async function buildPreview(ctx, kind, id) {
   }
   const dir = path.join(FV_HOME, "voices", id);
   if (!readJson(path.join(dir, "profile.json"))) return { error: "voz nao encontrada" };
-  const file = path.join(dir, "preview-pocket.mp3");
+  const file = path.join(dir, "preview-onnx.mp3");
   if (exists(file)) return { file };
   if (!voiceQuick().deps) return { error: "motor de voz nao instalado" };
   const tmp = path.join(FV_HOME, `tmp-preview-${id}`);
@@ -1191,7 +1191,7 @@ async function voiceStudio(ctx, opts = {}) {
   }
   const page = fs.readFileSync(path.join(dir, "voice_studio.html"));
   refreshEdgeVoices(ctx).catch(() => {});
-  const setupLog = path.join(FV_HOME, "voice-pocket-setup.log");
+  const setupLog = path.join(FV_HOME, "voice-onnx-setup.log");
   const setup = { running: false, error: false };
   const startSetup = () => {
     if (setup.running) return;
@@ -1203,8 +1203,8 @@ async function voiceStudio(ctx, opts = {}) {
     const child = spawn(process.execPath, [path.join(HERE, "fv.mjs"), "voice", "setup", "--project", ctx.projectRoot], { stdio: ["ignore", fd, fd], windowsHide: true });
     child.on("exit", (code) => {
       setup.running = false;
-      setup.error = code !== 0 && code !== NO_ACCESS;
-      out(code === 0 ? "[voz] motor de voz pronto" : code === NO_ACCESS ? "[voz] falta liberar o modelo (passo na pagina)" : `[voz] a preparacao falhou (veja ${setupLog})`);
+      setup.error = code !== 0;
+      out(code === 0 ? "[voz] motor de voz pronto" : `[voz] a preparacao falhou (veja ${setupLog})`);
     });
   };
   const tail = () => {
@@ -1242,7 +1242,6 @@ async function voiceStudio(ctx, opts = {}) {
             builtins: edgeVoices(),
             clones: info.voices.map((v) => ({ id: v.name, label: v.name, desc: `Sua voz · ${v.speechSeconds}s de fala gravada` })),
             cloneReady: info.ready,
-            needAccess: info.deps && info.access === false && !setup.running,
             setup: { running: setup.running, error: setup.error, tail: setup.running || setup.error ? tail() : "" },
             suggestName: opts.name ?? "",
           });
@@ -1264,22 +1263,6 @@ async function voiceStudio(ctx, opts = {}) {
         if (req.method === "POST" && url.pathname === "/prepare") {
           startSetup();
           return json(200, { ok: true });
-        }
-        if (req.method === "POST" && url.pathname === "/hf-token") {
-          // O proprio usuario cola o token dele nesta pagina local; ele vai direto para o login do Hugging Face.
-          const { token } = JSON.parse(String(await readBody(req)) || "{}");
-          if (!/^hf_[A-Za-z0-9]{20,}$/.test(String(token ?? "").trim())) return json(400, { ok: false, error: "o token comeca com hf_" });
-          out("[voz] liberando o modelo de clonagem...");
-          const r = await shAsync(voicePython(), [voiceScript(ctx), "login"], { env: voiceEnv(), timeout: 900_000, input: `${String(token).trim()}\n` });
-          if (r.status === 0) {
-            writeJson(READY_MARK(), { engine: "pocket", access: true, at: new Date().toISOString() });
-            out("[voz] modelo de clonagem liberado");
-            return json(200, { ok: true });
-          }
-          return json(r.status === NO_ACCESS ? 403 : 500, {
-            ok: false,
-            error: r.status === NO_ACCESS ? "o token funcionou, mas os termos do modelo ainda nao foram aceitos (passo 1)" : firstLine(r.stderr) || "falhou",
-          });
         }
         if (req.method === "POST" && url.pathname === "/remove") {
           const { id } = JSON.parse(String(await readBody(req)) || "{}");
@@ -1338,14 +1321,14 @@ function voiceStatus(opts = {}) {
   const info = voiceQuick();
   const cur = currentVoice();
   if (opts.json) {
-    out(JSON.stringify({ chosen: voiceChosen(), current: cur, label: voiceLabel(cur), cloneReady: info.ready, needAccess: info.access === false, clones: info.voices.map((v) => v.name) }));
+    out(JSON.stringify({ chosen: voiceChosen(), current: cur, label: voiceLabel(cur), cloneReady: info.ready, clones: info.voices.map((v) => v.name) }));
     return 0;
   }
   out("\n/feature-video :: voz");
   out(`  voz dos videos     : ${voiceChosen() ? voiceLabel(cur) : "AINDA NAO ESCOLHIDA"}`);
   out(`  vozes prontas      : ${edgeVoices().map((v) => v.label.toLowerCase()).join(", ")}`);
   out(`  vozes clonadas     : ${info.voices.length ? info.voices.map((v) => v.name).join(", ") : "nenhuma"}`);
-  out(`  motor da voz       : ${info.ready ? "pronto" : info.deps ? "instalado, falta liberar o modelo (voice)" : "nao instalado (instala sozinho ao gravar a 1a voz)"}`);
+  out(`  motor da voz       : ${info.ready ? "pronto" : "nao instalado (instala sozinho na 1a vez)"}`);
   return 0;
 }
 
@@ -1388,7 +1371,7 @@ async function voiceCommand(ctx, rest, opts) {
         if (/\.wav$/i.test(f) || !media) return f;
         const w = path.join(FV_HOME, "recordings", `${name}-${Date.now()}-${i}.wav`);
         fs.mkdirSync(path.dirname(w), { recursive: true });
-        return sh(media.ffmpeg, ["-nostdin", "-v", "error", "-y", "-i", f, "-ac", "1", "-ar", "24000", w]).status === 0 ? w : f;
+        return sh(media.ffmpeg, ["-nostdin", "-v", "error", "-y", "-i", f, "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", w]).status === 0 ? w : f;
       });
       const code = voicePy(ctx, ["create", "--name", name, ...wavs.flatMap((f) => ["--audio", f]), "--consent", CONSENT_TEXT, "--source", `arquivo ${path.basename(files[0])}`]);
       if (code === 0) {

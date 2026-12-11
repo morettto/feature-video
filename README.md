@@ -10,7 +10,7 @@ Com a sua voz, se você quiser. 100% gratuito. Nenhuma chave de API.
 
 </div>
 
-> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local and light: Pocket TTS speaks the script in your voice, faster than real time on 2 CPU cores), and renders a polished, didactic MP4 with Remotion, proving every acceptance criterion. One command, any OS, sets itself up.
+> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local, light and login-free: Pocket TTS in ONNX speaks the script in your voice, faster than real time on 2 CPU cores), and renders a polished, didactic MP4 with Remotion, proving every acceptance criterion. One command, any OS, sets itself up.
 
 ## Por que
 
@@ -62,9 +62,9 @@ Abre no navegador o **seletor de voz**:
 
 A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video quero os vídeos com a minha voz`.
 
-- **Como funciona:** o [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (Kyutai, ~100M parâmetros) fala o roteiro direto com a sua voz: timbre, ritmo e entonação. A impressão da sua voz é calculada uma vez e todas as cenas usam a mesma, com semente fixa: a voz não muda de cena para cena nem de vídeo para vídeo. Se algo falhar, o vídeo **não** sai com outra voz; a skill para e diz o que fazer.
-- **Leve:** ~250 MB de modelo, usa 2 núcleos da CPU e fala mais rápido que o tempo real (medido: 9,4 s de fala em 4 s, com 1 núcleo). Sem GPU.
-- **Uma vez só:** o autor do modelo pede um cadastro grátis no Hugging Face antes do download da parte que clona. O estúdio de voz mostra os 3 cliques (aceitar os termos, criar um token de leitura, colar). Depois disso, nunca mais.
+- **Como funciona:** o [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (Kyutai, ~100M parâmetros), na [exportação ONNX int8](https://huggingface.co/KevinAHM/pocket-tts-onnx), fala o roteiro direto com a sua voz: timbre, ritmo e entonação. Uma frase por vez, com o silêncio do fim cortado e pausa natural entre frases; frase que sai com pausa estranha é refeita. A impressão da sua voz é calculada uma vez e todas as cenas usam a mesma, com semente fixa: a voz não muda de cena para cena nem de vídeo para vídeo. Se algo falhar, o vídeo **não** sai com outra voz.
+- **Leve e sem login:** ~250 MB no total (onnxruntime + modelo de 165 MB, versão fixa e conferida por sha256), 2 núcleos de CPU, sem torch, sem GPU, sem conta em lugar nenhum. Medido: 8 s de fala gerados em 3,5 s.
+- **Acentos:** o texto vai com acentuação para o modelo ("calção" e "calcão" viram sons diferentes) e as legendas usam o texto original.
 - **Privado:** roda na sua CPU. Nada é enviado para a internet depois do download do modelo.
 - **Ética:** clone só a sua voz ou a de quem autorizou. A skill exige esse consentimento.
 
@@ -120,6 +120,6 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 ## Licenças
 
 - Código desta skill: MIT.
-- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (voz clonada, baixado na primeira vez): código MIT, pesos CC-BY-4.0, © Kyutai.
+- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (voz clonada, baixado na primeira vez): código MIT, pesos CC-BY-4.0, © Kyutai. Exportação ONNX: [KevinAHM/pocket-tts-onnx](https://huggingface.co/KevinAHM/pocket-tts-onnx) (CC-BY-4.0); `studio/scripts/pocket_onnx.py` é adaptado do código dela.
 - [Remotion](https://www.remotion.dev/docs/license/pricing): gratuito para pessoas físicas e empresas com até 3 pessoas; acima disso exige licença de empresa.
 - edge-tts usa o serviço de leitura em voz alta do Microsoft Edge.
