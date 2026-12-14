@@ -70,6 +70,8 @@ Leia **só** os arquivos de tela necessários para escrever os seletores (rotas,
 - Narração natural em pt-BR, 10 a 22 palavras por cena, sem ler código, URLs ou símbolos. A primeira cena de cada critério apresenta o critério.
 - Toda cena demo com `lookFor` curto ("o alerta vermelho abaixo do e-mail"). `changesSummary`: 2 a 5 itens do diff. Cor clara no app (tema/CSS)? Preencha `brand: { "name", "accent" }`.
 
+**Assim que salvar o storyboard, comece a narração em segundo plano**: `node .feature-video-studio/scripts/fv.mjs run tts` (não espere). A voz é a etapa mais longa em PC sem placa de vídeo e só depende do roteiro: ela anda enquanto você escreve o script de gravação. O `run all` espera essa narração terminar e reaproveita tudo, sem gerar duas vezes. Se você mudar uma fala depois, só ela é refeita.
+
 **`.feature-video-studio/tmp/record_feature.ts`**, uma `recordScene` por cena demo, com os mesmos ids:
 
 ```ts
@@ -128,7 +130,7 @@ Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`
 
 `node .feature-video-studio/scripts/fv.mjs run all`
 
-Faz narração **e** gravação ao mesmo tempo, depois prints → sincronização → render Full HD, e termina com `VIDEO PRONTO`. Para na primeira etapa com problema dizendo o que corrigir; o que já deu certo fica em cache.
+Termina a narração (se já começou no Passo 4, só espera) **e** grava ao mesmo tempo, depois prints → sincronização → render Full HD, e termina com `VIDEO PRONTO`. Para na primeira etapa com problema dizendo o que corrigir; o que já deu certo fica em cache.
 
 - Seletor/assert falhou: veja `tmp/raw/<id>.error.png`, corrija o script e regrave só a cena (`FV_ONLY=<id>`; no PowerShell `$env:FV_ONLY="<id>"`) com `run record`, depois `run all`. `FV_HEADED=1` mostra o navegador.
 - Avisos do `sync`: *gravação longa demais* → enriqueça a narração ou divida a cena; *sem evento de prova* → corrija o script; *critérios sem cena* → grave-os (nunca `--allow-uncovered` na entrega).

@@ -214,6 +214,59 @@ def cmd_fetch() -> int:
     return 0
 
 
+def _generate_iterative_unpadded(self: Any, task: Any, gen_config: Any) -> list:
+    """Mesmo laco do OmniVoice 0.2.1 (_generate_iterative), sem o acolchoamento do CFG.
+
+    O original junta, num lote so, a passagem condicionada (texto + referencia + alvo, ~420 tokens)
+    e a sem condicao (so o alvo, ~150 tokens) ACOLCHOADA ate o tamanho da primeira: ~2/3 dessa
+    metade era conta jogada fora a cada passo. Aqui cada uma roda no proprio tamanho. As posicoes,
+    as mascaras e a ordem de sorteio sao as mesmas, entao o resultado e o mesmo com menos conta."""
+    import math
+
+    import torch
+    from omnivoice.models.omnivoice import _get_time_steps, _gumbel_sample
+
+    C, mask_id = self.config.num_audio_codebook, self.config.audio_mask_id
+    steps = gen_config.num_step
+    ts = _get_time_steps(t_start=0.0, t_end=1.0, num_step=steps, t_shift=gen_config.t_shift).tolist()
+    layer_ids = torch.arange(C, device=self.device).view(1, -1, 1)
+    guided = gen_config.guidance_scale != 0
+    out = []
+    for i in range(task.batch_size):
+        inp = self._prepare_inference_inputs(task.texts[i], task.target_lens[i], task.ref_texts[i], task.ref_audio_tokens[i], task.langs[i], task.instructs[i], gen_config.denoise)
+        c_ids, c_amask = inp["input_ids"].clone(), inp["audio_mask"]
+        c_len, t_len = c_ids.size(2), task.target_lens[i]
+        u_ids, u_amask = c_ids[..., -t_len:].clone(), c_amask[..., -t_len:]
+        c_att = torch.ones((1, 1, c_len, c_len), dtype=torch.bool, device=self.device)
+        u_att = torch.ones((1, 1, t_len, t_len), dtype=torch.bool, device=self.device)
+        tokens = torch.full((1, C, t_len), mask_id, dtype=torch.long, device=self.device)
+        total = rem = t_len * C
+        sched = []
+        for step in range(steps):
+            num = rem if step == steps - 1 else min(math.ceil(total * (ts[step + 1] - ts[step])), rem)
+            sched.append(int(num))
+            rem -= int(num)
+        for step in range(steps):
+            k = sched[step]
+            if k <= 0:
+                continue
+            c_logits = self(input_ids=c_ids, audio_mask=c_amask, attention_mask=c_att).logits.to(torch.float32)[:, :, c_len - t_len : c_len, :]
+            u_logits = self(input_ids=u_ids, audio_mask=u_amask, attention_mask=u_att).logits.to(torch.float32) if guided else c_logits
+            pred, scores = self._predict_tokens_with_scoring(c_logits, u_logits, gen_config)
+            scores = scores - (layer_ids * gen_config.layer_penalty_factor)
+            if gen_config.position_temperature > 0.0:
+                scores = _gumbel_sample(scores, gen_config.position_temperature)
+            scores.masked_fill_(tokens != mask_id, -float("inf"))
+            _, idx = torch.topk(scores.flatten(), k)
+            flat = tokens.flatten()
+            flat[idx] = pred.flatten()[idx]
+            tokens = flat.view_as(tokens)
+            c_ids[:, :, c_len - t_len : c_len] = tokens
+            u_ids[:, :, :t_len] = tokens
+        out.append(tokens[0])
+    return out
+
+
 _tts = None
 _asr = None
 
@@ -250,6 +303,10 @@ def tts() -> Any:
             dtype = torch.float16  # placa pequena: fp16 para caber (fp32 usa ~4 GB)
         # fp32 na GPU de proposito: nas GTX 16xx o fp16 foi 5,6x MAIS LENTO (medido: 30 s x 5,4 s por cena)
         _tts = OmniVoice.from_pretrained(str(TTS_DIR), device_map=dev, dtype=dtype, use_kernels=False)
+        # mesmo audio do laco original (medido: identico com a mesma semente), 1,6x mais rapido na CPU
+        from omnivoice.models.omnivoice import OmniVoice as _OV
+
+        _OV._generate_iterative = _generate_iterative_unpadded
     return _tts
 
 
@@ -551,45 +608,91 @@ def cmd_speak(name: str, jobs_file: str) -> int:
     tts()
     prompt = voice_prompt(name)
     check = not os.environ.get("FV_VOICE_NO_CHECK")
-    log(f"voz '{name}' carregada em {time.time() - t0:.0f}s (motor {ENGINE}, {device() if ENGINE == 'omni' else 'cpu'})")
+    if check:
+        asr()  # carrega antes, para o tempo de carga nao entrar na conferencia
+    t_load = time.time() - t0
+    log(f"voz '{name}' carregada em {t_load:.0f}s (motor {ENGINE}, {device() if ENGINE == 'omni' else 'cpu'})")
     results: dict[str, Any] = {}
+    clock = {"gerar": 0.0, "conferir": 0.0, "geracoes": 0, "conferencias": 0}
+
+    # Unidade = o que e gerado e conferido de uma vez (pocket: cada frase; omni: a cena inteira).
+    units: list[dict[str, Any]] = []
     for job in jobs:
-        jid, text = str(job["id"]), " ".join(str(job["text"]).split())
-        t1 = time.time()
-        # pocket: frase por frase (so a frase errada e refeita); omni: a cena inteira de uma vez
+        text = " ".join(str(job["text"]).split())
         parts = tts().split(text) if ENGINE == "pocket" else [text]
-        tries = 5 if ENGINE == "pocket" else TRIES
-        audio, words, heard_all, errs = [], [], [], []
-        offset = 0.0
         for k, part in enumerate(parts):
-            best = None
-            for attempt in range(tries):
-                y = synth(part, prompt, SEED + 1000 * attempt + 37 * k)
-                s0, s1 = speech_bounds(y, SR)
-                y = y[: int((s1 + 0.12) * SR)]
-                ws = transcribe(y, SR, words=True) if check else []
-                heard = "".join(w.word for w in ws).strip() if check else part
-                err = cer(part, heard) if check else 0.0
-                if best is None or err < best[1]:
-                    best = (y, err, heard, ws)
-                if err <= MAX_CER:
-                    break
-                log(f"{jid}: ouvi \"{heard}\" - refazendo")
-            y, err, heard, ws = best
+            units.append({"job": str(job["id"]), "k": k, "text": part, "attempt": 0, "best": None})
+    tries = 5 if ENGINE == "pocket" else TRIES
+
+    def generate(u: dict[str, Any]) -> Any:
+        tg = time.time()
+        y = synth(u["text"], prompt, SEED + 1000 * u["attempt"] + 37 * u["k"])
+        clock["gerar"] += time.time() - tg
+        clock["geracoes"] += 1
+        _, s1 = speech_bounds(y, SR)
+        return y[: int((s1 + 0.12) * SR)]
+
+    def verify(batch: list[dict[str, Any]]) -> None:
+        """Confere varias unidades com UMA passada do Whisper por janela de ate ~28 s.
+        (O Whisper sempre processa 30 s: conferir 5 s sozinho custa o mesmo que 28 s.)"""
+        gap = int(0.8 * SR)
+        i = 0
+        while i < len(batch):
+            window, spans, t = [], [], 0.0
+            while i < len(batch) and (not spans or t + len(batch[i]["y"]) / SR <= 28.0):
+                dur = len(batch[i]["y"]) / SR
+                window += [batch[i]["y"], np.zeros(gap, dtype=np.float32)]
+                spans.append((batch[i], t, t + dur))
+                t += dur + gap / SR
+                i += 1
+            tq = time.time()
+            ws = transcribe(np.concatenate(window), SR, words=True)
+            clock["conferir"] += time.time() - tq
+            clock["conferencias"] += 1
+            for u, t0u, t1u in spans:
+                mine = [w for w in ws if t0u - 0.3 <= (w.start + w.end) / 2 <= t1u + 0.3]
+                u["heard"] = "".join(w.word for w in mine).strip()
+                u["words"] = [{"word": w.word.strip(), "start": max(0.0, w.start - t0u), "end": max(0.0, w.end - t0u)} for w in mine if w.word.strip()]
+                u["err"] = cer(u["text"], u["heard"])
+
+    pending = units
+    while pending:
+        for u in pending:
+            u["y"] = generate(u)
+        if check:
+            verify(pending)
+        else:
+            for u in pending:
+                u.update(heard=u["text"], words=[], err=0.0)
+        retry = []
+        for u in pending:
+            if u["best"] is None or u["err"] < u["best"]["err"]:
+                u["best"] = {k: u[k] for k in ("y", "heard", "words", "err")}
+            if u["best"]["err"] > MAX_CER and u["attempt"] + 1 < tries:
+                log(f"{u['job']}: ouvi \"{u['heard']}\" - refazendo")
+                u["attempt"] += 1
+                retry.append(u)
+        pending = retry
+
+    for job in jobs:
+        jid = str(job["id"])
+        mine = [u for u in units if u["job"] == jid]
+        audio, words, errs, offset = [], [], [], 0.0
+        for n, u in enumerate(mine):
+            b = u["best"]
             if audio:
-                gap = 0.38 if parts[k - 1].rstrip()[-1:] in ".!?" else 0.22
+                gap = 0.38 if mine[n - 1]["text"].rstrip()[-1:] in ".!?" else 0.22
                 audio.append(np.zeros(int(gap * SR), dtype=np.float32))
                 offset += gap
-            audio.append(y)
-            words += [{"word": w.word.strip(), "startMs": round((offset + w.start) * 1000, 1), "endMs": round((offset + w.end) * 1000, 1)} for w in ws if w.word.strip()]
-            offset += len(y) / SR
-            heard_all.append(heard)
-            errs.append(err * max(1, len(part)))
+            audio.append(b["y"])
+            words += [{"word": w["word"], "startMs": round((offset + w["start"]) * 1000, 1), "endMs": round((offset + w["end"]) * 1000, 1)} for w in b["words"]]
+            offset += len(b["y"]) / SR
+            errs.append(b["err"] * max(1, len(u["text"])))
         y = np.concatenate(audio)
         s0, s1 = speech_bounds(y, SR)
-        err = sum(errs) / max(1, sum(max(1, len(p)) for p in parts))
-        heard = " ".join(heard_all)
-        log(f"{jid}: {s1 - s0:.1f}s de fala em {time.time() - t1:.0f}s" + (f", conferencia {100 * (1 - err):.0f}%" if check else ""))
+        err = sum(errs) / max(1, sum(max(1, len(u["text"])) for u in mine))
+        heard = " ".join(u["best"]["heard"] for u in mine)
+        log(f"{jid}: {s1 - s0:.1f}s de fala" + (f", conferencia {100 * (1 - err):.0f}%" if check else ""))
         y = np.concatenate([y, np.zeros(int(0.35 * SR), dtype=np.float32)])
         y = y * min(1.0, 0.95 / (float(np.max(np.abs(y))) or 1.0))
         Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
@@ -598,6 +701,9 @@ def cmd_speak(name: str, jobs_file: str) -> int:
         results[jid] = {"ok": True, "speechStart": round(s0, 3), "speechEnd": round(s1, 3), "duration": round(len(y) / SR, 3), "cer": round(err, 4), "heard": heard, "words": words}
         if err > MAX_CER:
             log(f"{jid}: AVISO - mesmo refeita, a fala nao bateu 100% com o roteiro (ouvi \"{heard}\")")
+    clock["carregar"] = t_load
+    log(f"tempos: carregar {t_load:.0f}s | gerar {clock['gerar']:.0f}s ({clock['geracoes']} geracoes) | conferir {clock['conferir']:.0f}s ({clock['conferencias']} chamadas)")
+    results["_timing"] = {k: round(v, 1) if isinstance(v, float) else v for k, v in clock.items()}
     Path(jobs_file + ".result.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return 0
 

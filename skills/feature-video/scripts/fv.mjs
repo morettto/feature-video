@@ -745,7 +745,36 @@ function mediaEnv(ctx) {
   return media ? { FV_FFMPEG: media.ffmpeg, FV_FFPROBE: media.ffprobe } : {};
 }
 
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Narracao. Pode ser iniciada em segundo plano assim que o storyboard existe (`run tts`): ela anda
+ * enquanto o agente escreve o script de gravacao. O `run all` espera essa execucao e reaproveita o cache.
+ */
 async function runTts(ctx, extra) {
+  const lock = path.join(ctx.studioDir, "tmp", "tts.lock");
+  const other = Number(readJson(lock)?.pid);
+  if (other && other !== process.pid && pidAlive(other)) {
+    out("[tts] a narracao ja esta sendo gerada em segundo plano: aguardando terminar (sem gerar duas vezes)...");
+    while (exists(lock) && pidAlive(other)) await new Promise((r) => setTimeout(r, 2000));
+  }
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  writeJson(lock, { pid: process.pid, at: new Date().toISOString() });
+  try {
+    return await runTtsNow(ctx, extra);
+  } finally {
+    if (readJson(lock)?.pid === process.pid) fs.rmSync(lock, { force: true });
+  }
+}
+
+async function runTtsNow(ctx, extra) {
   const runner = pythonRunner(ctx.studioDir);
   if (!runner || !edgeTtsVersion(runner)) {
     out("[tts] edge-tts nao esta pronto neste projeto. Rode o setup (node <skill>/scripts/fv.mjs setup).");
@@ -899,10 +928,20 @@ async function runAll(ctx, extra, opts) {
     out(`✗ ${app.detail}`);
     return 1;
   }
+  // Tempo de cada etapa: impresso no fim e salvo em out/timings.json (base para medir otimizacoes)
+  const timings = {};
+  const timed = async (name, fn) => {
+    const t = Date.now();
+    try {
+      return await fn();
+    } finally {
+      timings[name] = Math.round((Date.now() - t) / 100) / 10;
+    }
+  };
   let recCode;
   let ttsCode;
   try {
-    [ttsCode, recCode] = await Promise.all([runTts(ctx, []), run(ctx, "record", [], opts)]);
+    [ttsCode, recCode] = await Promise.all([timed("voz", () => runTts(ctx, [])), timed("gravacao", () => run(ctx, "record", [], opts))]);
   } finally {
     app.stop?.();
   }
@@ -910,9 +949,11 @@ async function runAll(ctx, extra, opts) {
   if (recCode !== 0) return stop("record", recCode);
   for (const [i, [step, title]] of PIPELINE.entries()) {
     out(`\n━━ ${i + 2}/${PIPELINE.length + 1} ${title} ━━`);
-    const code = await run(ctx, step, step === "sync" ? extra : [], opts);
+    const code = await timed(step, () => run(ctx, step, step === "sync" ? extra : [], opts));
     if (code !== 0) return stop(step, code);
   }
+  timings.total = Math.round((Date.now() - t0) / 100) / 10;
+  writeJson(path.join(ctx.studioDir, "out", "timings.json"), { ...timings, at: new Date().toISOString(), engine: voiceQuick().engine, threads: os.cpus().length });
   const manifest = readJson(path.join(ctx.studioDir, "src", "manifest.json")) ?? {};
   const mp4 = path.join(ctx.studioDir, "out", "feature-demo.mp4");
   const frames = (manifest.scenes ?? []).reduce((a, s) => a + s.durationInFrames, 0) - Math.max(0, (manifest.scenes?.length ?? 1) - 1) * (manifest.transitionFrames ?? 12);
@@ -924,7 +965,7 @@ async function runAll(ctx, extra, opts) {
   out(`  Prints    : ${path.join(ctx.studioDir, "out", "prints")}  (abra index.html; prints.md para colar no PR)`);
   out(`  Duracao   : ${fmtSec(frames / 30)}  |  ${(manifest.acceptanceCriteria ?? []).length} criterio(s) comprovado(s)`);
   out(`  Voz       : ${manifest.voiceClone ? `clonada "${manifest.voiceClone}"` : manifest.voice ?? "edge-tts"}`);
-  out(`  Tempo     : ${fmtSec((Date.now() - t0) / 1000)}`);
+  out(`  Tempo     : ${fmtSec((Date.now() - t0) / 1000)}  (${Object.entries(timings).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${fmtSec(v)}`).join(", ")})`);
   return 0;
 }
 

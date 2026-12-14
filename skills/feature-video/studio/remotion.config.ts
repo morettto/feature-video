@@ -13,6 +13,11 @@ Config.setCrf(15);
 Config.setAudioBitrate("192k");
 Config.setOverwriteOutput(true);
 Config.setPixelFormat("yuv420p");
+// Quantas abas do navegador renderizam ao mesmo tempo (padrao do Remotion: metade das CPUs).
+if (process.env.FV_RENDER_CONCURRENCY) Config.setConcurrency(Number(process.env.FV_RENDER_CONCURRENCY));
+// Raster por software do proprio Chrome. Medido: mesma velocidade que a GPU (GTX 1660 Super) e quadros
+// identicos bit a bit; sem isso, PC sem GPU utilizavel cai no SwiftShader, 2,7x a 4,5x mais lento.
+Config.setChromiumFlags({ "disable-gpu": true });
 // Clipes longos + legendas: da folga para o carregamento de video/fonte em maquinas lentas.
 Config.setDelayRenderTimeoutInMilliseconds(120_000);
 

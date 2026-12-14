@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.0
+
+Medido com o vídeo de 5 features (10 cenas, 61 s de narração), do zero, num Ryzen 9 5900X:
+
+| Perfil | 3.0.0 | 3.1.0 |
+|---|---|---|
+| CPU forte sem GPU (24 threads) | 13min46 | 8min59 (3min31 se a narração já começou ao salvar o roteiro) |
+| Notebook fraco simulado (4 threads) | 12min01 | 8min36 |
+
+- **Narração começa ao salvar o roteiro.** O SKILL.md manda rodar `run tts` em segundo plano logo depois do `storyboard.json`; ela anda enquanto o agente escreve o script de gravação. O `run all` espera essa execução (trava em `tmp/tts.lock`) e reaproveita o cache.
+- **Conferência da fala em lote.** O Whisper sempre processa janelas de 30 s; agora as cenas são conferidas juntas em janelas de até 28 s (10 cenas: 11 chamadas viram 3). Notebook fraco: 215 s → 48 s.
+- **OmniVoice sem acolchoamento no CFG.** A passagem sem condição rodava acolchoada até o tamanho da condicionada; agora cada uma roda no próprio tamanho. Áudio idêntico com a mesma semente, geração 1,6x mais rápida na CPU.
+- **Render sem SwiftShader.** O Chrome do render usa raster por software próprio (`--disable-gpu`): mesma velocidade da GPU e quadros idênticos bit a bit; PC sem GPU utilizável deixa de cair no SwiftShader (2,7x a 4,5x mais lento).
+- `run all` mostra e salva (`out/timings.json`) o tempo de cada etapa; a voz separa carregar, gerar e conferir.
+
 ## 3.0.0
 
 - **A voz é sempre o primeiro passo.** O agente lista as vozes gravadas, a opção de gravar uma nova e as vozes prontas, espera a escolha e só então prepara o ambiente e gera o vídeo. Sem voz escolhida, o `run all` para com `STATUS: NEEDS_VOICE`.
