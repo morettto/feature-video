@@ -145,7 +145,7 @@ export const FeatureDemoVideo: React.FC = () => {
           <React.Fragment key={scene.id}>
             {i > 0 ? (
               <TransitionSeries.Transition
-                presentation={fade({ shouldFadeOutExitingScene: true })}
+                presentation={fade({ shouldFadeOutExitingScene: !(scene.type === "demo" && scenes[i - 1].type === "demo") })}
                 timing={linearTiming({ durationInFrames: transitionFrames })}
               />
             ) : null}

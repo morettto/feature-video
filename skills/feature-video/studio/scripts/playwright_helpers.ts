@@ -11,6 +11,7 @@
  *     await rec.humanClick(page.getByRole("button", { name: "Finalizar" }), "Enviar sem CPF");
  *     const erro = page.getByRole("alert").filter({ hasText: "CPF" });
  *     await rec.assertVisible(erro, { hasText: "CPF" });       // prova real antes de marcar
+ *     await rec.beat();                                         // aqui comeca o proximo trecho ("|") da fala
  *     await rec.markEvent(erro, "error_shown", "CPF obrigatorio");
  *   });
  *   await rec.close();
@@ -53,18 +54,42 @@ export const DEFAULT_CONTEXT_OPTIONS: BrowserContextOptions = {
   bypassCSP: true, // o cursor visual injeta <style>; CSP restritiva bloquearia
 };
 
-/** Zoom sugerido por tipo de acao (o ZoomCamera ainda reduz o zoom se o elemento for grande). */
-export const DEFAULT_ZOOM: Record<TelemetryAction, number> = {
-  click: 1.2,
-  type: 1.3,
-  error_shown: 1.35,
-  success_shown: 1.35,
-  field_appeared: 1.3,
-  field_disappeared: 1.0,
-  loading_start: 1.25,
-  loading_end: 1.3,
-  highlight: 1.35,
-};
+/** Letra (px de layout) que ainda se le em tela cheia no video. Abaixo disso a camera aproxima. */
+const READABLE_PX = 11;
+/** Tamanho que a letra miuda passa a ter com o zoom, e o limite da aproximacao. */
+const TARGET_PX = 14;
+const MAX_ZOOM = 1.6;
+/** Controle sem texto (icone, "x", engrenagem) ate este tamanho precisa de zoom. */
+const TINY_CONTROL_PX = 24;
+
+/** Zoom que o elemento PRECISA: 1 quando ja da para ler. `textPx` = letra predominante; null = sem texto. */
+export function neededZoom(textPx: number | null, box: BoundingBox | null): number {
+  if (!box) return 1;
+  if (textPx === null) return Math.max(box.width, box.height) <= TINY_CONTROL_PX ? 1.5 : 1;
+  return textPx < READABLE_PX ? Math.min(MAX_ZOOM, round3(TARGET_PX / Math.max(1, textPx))) : 1;
+}
+
+// Funcao montada de texto para nao passar pelo esbuild (texto puro o Playwright avalia mas NAO chama).
+const inPage = (body: string) => new Function("el", body) as (el: Element) => unknown;
+const SCROLL_TO = inPage("el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })");
+/** Letra com mais caracteres no elemento (px), ou null se ele nao tem texto. */
+const TEXT_PX = inPage(String.raw`
+  var root = (el.type === "checkbox" || el.type === "radio") && el.labels && el.labels[0] ? el.labels[0] : el;
+  var sizes = {};
+  var add = function (node, text) {
+    var n = (text || "").trim().length;
+    if (n) { var px = parseFloat(getComputedStyle(node).fontSize); sizes[px] = (sizes[px] || 0) + n; }
+  };
+  if ("value" in root && root.tagName !== "BUTTON" && root.tagName !== "LI") add(root, String(root.value || root.placeholder || "campo"));
+  var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (var i = 0; i < 400 && walker.nextNode(); i++) {
+    var p = walker.currentNode.parentElement;
+    if (p && p.getClientRects().length && !/^(SCRIPT|STYLE|OPTION)$/.test(p.tagName)) add(p, walker.currentNode.nodeValue);
+  }
+  var best = null;
+  for (var k in sizes) if (best === null || sizes[k] > sizes[best]) best = k;
+  return best === null ? null : Number(best);
+`);
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -235,7 +260,7 @@ export interface SceneRecorderOptions {
   launchOptions?: LaunchOptions;
   /** Mesclado ao contexto padrao (ex.: storageState de login, colorScheme, timezoneId). */
   contextOptions?: BrowserContextOptions;
-  /** Passos do movimento suave do mouse (padrao 15). */
+  /** Passos do movimento suave do mouse (padrao 36, ~0,7s: da para acompanhar o cursor). */
   moveSteps?: number;
 }
 
@@ -251,7 +276,7 @@ export interface MarkEventOptions {
   /** Usa o boundingBox de outro elemento (ex.: o formulario quando o campo some). */
   boxFrom?: Locator;
   timeoutMs?: number;
-  /** Tempo de leitura apos o evento (padrao 600ms). */
+  /** Tempo de leitura apos o evento (padrao 1600ms). */
   holdMs?: number;
   /** Rola o elemento para dentro da tela se estiver fora (padrao true). */
   scrollIntoView?: boolean;
@@ -286,8 +311,8 @@ class Screencast {
     await Promise.all(this.writes);
   }
 
-  /** Cada quadro fica na tela ate o proximo (t0 = inicio da cena, como a telemetria). */
-  encode(t0Sec: number, endSec: number, outFile: string): void {
+  /** Cada quadro fica na tela ate o proximo. `toVideo` desconta os cortes (carregamento de pagina, offCamera). */
+  encode(t0Sec: number, endSec: number, outFile: string, toVideo: (sec: number) => number): void {
     const frames = [...this.frames].sort((a, b) => a.t - b.t);
     if (!frames.length) throw new Error("o Chromium nao enviou nenhum quadro da tela");
     const esc = (f: string) => `file '${f.split(path.sep).join("/").replace(/'/g, "'\\''")}'`;
@@ -295,7 +320,8 @@ class Screencast {
     frames.forEach((fr, i) => {
       const from = i === 0 ? t0Sec : Math.max(fr.t, t0Sec);
       const to = i + 1 < frames.length ? Math.max(frames[i + 1].t, t0Sec) : endSec;
-      lines.push(esc(fr.file), `duration ${Math.max(0.001, to - from).toFixed(4)}`);
+      const duration = toVideo(to - t0Sec) - toVideo(from - t0Sec);
+      if (duration > 0.0005) lines.push(esc(fr.file), `duration ${duration.toFixed(4)}`);
     });
     lines.push(esc(frames[frames.length - 1].file));
     const list = path.join(this.dir, "list.ffconcat");
@@ -325,7 +351,12 @@ export class SceneRecorder {
   startTime = 0;
   events: TelemetryEvent[] = [];
   private urlTimeline: UrlMark[] = [];
-  private readyAtSec: number | null = null;
+  private beats: number[] = [];
+  /** Trechos fora do video: pagina carregando (branco, esqueleto, sem fonte) e offCamera(). */
+  private cuts: { from: number; to: number }[] = [];
+  private navFrom: number | null = null;
+  private navDone: Promise<void> = Promise.resolve();
+  private offCam = false;
   private mouse = { x: 640, y: 420 };
   private cast: Screencast | null = null;
   private readonly opts: SceneRecorderOptions;
@@ -390,15 +421,85 @@ export class SceneRecorder {
     this.sceneId = sceneId;
     this.events = [];
     this.urlTimeline = [];
-    this.readyAtSec = null;
+    this.beats = [];
+    this.cuts = [];
+    this.navFrom = 0; // do zero ate a 1a pagina pronta nao entra no video
+    this.navDone = Promise.resolve();
+    this.offCam = false;
     this.mouse = { x: 640, y: 420 };
     this.context = context;
     this.page = page;
+    let requested = false; // troca de documento de verdade (pushState de SPA nao tem requisicao)
+    page.on("request", (r) => {
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) requested = true;
+    });
     page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) this.urlTimeline.push({ timeSec: round3(this.elapsed()), url: frame.url() });
+      if (frame !== page.mainFrame()) return;
+      this.urlTimeline.push({ timeSec: round3(this.elapsed()), url: frame.url() });
+      if (requested) this.navDone = this.maskNavigation(page);
+      requested = false;
     });
     await injectVisualCursor(page);
     return { page, context };
+  }
+
+  /** Segura a tela anterior enquanto a pagina nova carrega: o video nunca mostra branco, esqueleto ou letra faltando. */
+  private async maskNavigation(page: Page): Promise<void> {
+    const from = this.navFrom ?? this.elapsed();
+    this.navFrom = from;
+    await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => undefined);
+    await Promise.race([page.evaluate("document.fonts.ready.then(() => true)").catch(() => undefined), sleep(2000)]);
+    await sleep(200);
+    if (this.navFrom !== from || this.page !== page) return;
+    this.navFrom = null;
+    this.cuts.push({ from, to: this.elapsed() });
+  }
+
+  /** Espera a navegacao em andamento terminar (inclusive redirecionamentos em cadeia). */
+  private async settled(): Promise<void> {
+    let seen: Promise<void> | null = null;
+    while (seen !== this.navDone) {
+      seen = this.navDone;
+      await seen;
+    }
+  }
+
+  /** Segundo da gravacao -> segundo do video, descontando os cortes. */
+  private toVideo = (sec: number): number => {
+    let cut = 0;
+    let reached = 0;
+    for (const c of [...this.cuts].sort((a, b) => a.from - b.from)) {
+      const from = Math.max(c.from, reached);
+      const to = Math.min(c.to, sec);
+      if (to > from) cut += to - from;
+      reached = Math.max(reached, c.to);
+    }
+    return round3(sec - cut);
+  };
+
+  /**
+   * Comeca o proximo trecho da fala ("|" na narracao). Chame logo ANTES da acao que o trecho descreve,
+   * ou logo DEPOIS do assert quando o trecho comenta o resultado.
+   */
+  async beat(): Promise<void> {
+    await this.settled();
+    this.beats.push(this.elapsed());
+  }
+
+  /** Faz algo que nao interessa ao espectador (preparar dados, espera longa) sem aparecer no video. */
+  async offCamera(fn: () => Promise<void>): Promise<void> {
+    await this.settled();
+    const from = this.elapsed();
+    this.offCam = true;
+    try {
+      await fn();
+      await this.settled();
+      await sleep(900); // o circulo do clique (750 ms) e as animacoes do app acabam fora do video
+    } finally {
+      this.offCam = false;
+      this.cuts.push({ from, to: this.elapsed() });
+    }
   }
 
   /** Segundos desde o inicio da gravacao da cena. */
@@ -411,19 +512,13 @@ export class SceneRecorder {
     return this.page;
   }
 
-  /** Navega, espera a pagina assentar e mostra o cursor. A 1a navegacao marca o "pronto" (corte do inicio branco). */
+  /** Navega, espera a pagina assentar e mostra o cursor. O carregamento nao aparece no video. */
   async goto(url: string, opts: { waitUntil?: "load" | "domcontentloaded" | "networkidle"; settleMs?: number } = {}): Promise<void> {
     const page = this.requirePage();
     await page.goto(url, { waitUntil: opts.waitUntil ?? "load" });
-    await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => undefined);
+    await this.settled();
     await sleep(opts.settleMs ?? 300);
     await this.showCursor();
-    if (this.readyAtSec === null) this.readyAtSec = round3(this.elapsed());
-  }
-
-  /** Marca manualmente o instante em que a tela esta pronta (se voce navegou sem rec.goto). */
-  markReady(): void {
-    if (this.readyAtSec === null) this.readyAtSec = round3(this.elapsed());
   }
 
   /** Reenvia a posicao do mouse para o cursor aparecer apos uma navegacao. */
@@ -433,18 +528,24 @@ export class SceneRecorder {
     await page.mouse.move(this.mouse.x, this.mouse.y);
   }
 
-  private record(action: TelemetryAction, label: string, box: BoundingBox | null, zoomScale?: number): TelemetryEvent {
-    const event: TelemetryEvent = { timeSec: round3(this.elapsed()), action, label, box: clampBox(box) };
-    if (zoomScale !== undefined) event.zoomScale = zoomScale;
-    this.events.push(event);
+  private record(action: TelemetryAction, label: string, box: BoundingBox | null, zoomScale: number): TelemetryEvent {
+    const event: TelemetryEvent = { timeSec: round3(this.elapsed()), action, label, box: clampBox(box), zoomScale };
+    if (!this.offCam) this.events.push(event);
     return event;
+  }
+
+  /** Zoom medido no elemento. `max` so consegue reduzir (1 = nunca aproximar): tela legivel nao ganha zoom. */
+  private async zoomFor(locator: Locator | null, box: BoundingBox | null, max = MAX_ZOOM): Promise<number> {
+    if (!locator || !box) return 1;
+    const textPx = (await locator.evaluate(TEXT_PX, undefined, { timeout: 1000 }).catch(() => READABLE_PX)) as number | null;
+    return Math.min(max, neededZoom(textPx, box));
   }
 
   /** Se o elemento estiver fora da tela, rola suavemente ate o centro e espera a rolagem terminar. */
   async ensureInViewport(locator: Locator): Promise<void> {
     if (isFullyInViewport(await safeBox(locator))) return;
     await locator
-      .evaluate("el => el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })")
+      .evaluate(SCROLL_TO)
       .catch(() => undefined);
     let last: BoundingBox | null = null;
     for (let i = 0; i < 30; i++) {
@@ -456,16 +557,17 @@ export class SceneRecorder {
     await locator.scrollIntoViewIfNeeded().catch(() => undefined);
   }
 
-  /** Rola o elemento para o centro (suave) e move o mouse ate ele em 15 passos com easing. */
+  /** Rola o elemento para o centro (suave) e move o mouse ate ele com easing, devagar o bastante para ser seguido. */
   async smoothMoveTo(locator: Locator, opts: { steps?: number; stepDelayMs?: number } = {}): Promise<BoundingBox> {
     const page = this.requirePage();
+    await this.settled();
     await locator.waitFor({ state: "visible" });
     await this.ensureInViewport(locator);
     const box = await locator.boundingBox();
     if (!box) throw new Error(`[${this.sceneId}] elemento sem boundingBox (invisivel?): ${String(locator)}`);
     const target = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     const from = { ...this.mouse };
-    const steps = Math.max(1, opts.steps ?? this.opts.moveSteps ?? 15);
+    const steps = Math.max(1, opts.steps ?? this.opts.moveSteps ?? 36);
     for (let i = 1; i <= steps; i++) {
       const t = easeInOutCubic(i / steps);
       await page.mouse.move(from.x + (target.x - from.x) * t, from.y + (target.y - from.y) * t);
@@ -475,35 +577,37 @@ export class SceneRecorder {
     return box;
   }
 
-  /** Move suave, registra telemetria (com boundingBox), clica e espera 350ms a UI reagir. */
+  /** Move suave, mostra o alvo, clica e deixa a reacao da tela visivel antes da proxima acao. */
   async humanClick(locator: Locator, label: string, action: TelemetryAction = "click", opts: { zoomScale?: number; force?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
-    const event = this.record(action, label, box, opts.zoomScale ?? DEFAULT_ZOOM[action]);
-    await locator.click({ delay: 70, force: opts.force });
+    const event = this.record(action, label, box, await this.zoomFor(locator, box, opts.zoomScale));
     await sleep(350);
+    await locator.click({ delay: 90, force: opts.force });
+    await sleep(900);
     return event;
   }
 
-  /** Clica no campo, limpa se tiver valor e digita com 45ms por caractere (nunca instantaneo). */
+  /** Clica no campo, limpa se tiver valor e digita com 70ms por caractere (nunca instantaneo). */
   async humanType(locator: Locator, text: string, label: string, opts: { zoomScale?: number; delayMs?: number; clear?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
-    const event = this.record("type", label, box, opts.zoomScale ?? DEFAULT_ZOOM.type);
+    const event = this.record("type", label, box, await this.zoomFor(locator, box, opts.zoomScale));
     await locator.click({ delay: 50 });
     if (opts.clear !== false) {
       const current = await locator.inputValue().catch(() => "");
       if (current) await locator.fill("");
     }
-    await locator.pressSequentially(text, { delay: opts.delayMs ?? 45 });
-    await sleep(250);
+    await locator.pressSequentially(text, { delay: opts.delayMs ?? 70 });
+    await sleep(600);
     return event;
   }
 
   /** Seleciona uma opcao de <select> nativo de forma visivel (o dropdown do SO nao aparece no video). */
   async humanSelect(locator: Locator, value: string | { label: string }, label: string, opts: { zoomScale?: number } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
-    const event = this.record("click", label, box, opts.zoomScale ?? DEFAULT_ZOOM.click);
+    const event = this.record("click", label, box, await this.zoomFor(locator, box, opts.zoomScale));
+    await sleep(350);
     await locator.selectOption(value);
-    await sleep(400);
+    await sleep(900);
     return event;
   }
 
@@ -520,17 +624,18 @@ export class SceneRecorder {
   /**
    * Marca um momento-chave (erro, sucesso, campo condicional, loading...).
    * Aguarda o elemento ficar visivel (ou sumir, em field_disappeared), captura o boundingBox,
-   * registra a telemetria e segura 600ms para o espectador ler.
+   * registra a telemetria e segura 1,6s para o espectador ler. O zoom e decidido pela legibilidade do elemento.
    */
   async markEvent(
     locatorOrNull: Locator | null,
     action: TelemetryAction,
     label: string,
-    zoomScale = 1.35,
+    zoomScale?: number,
     opts: MarkEventOptions = {},
   ): Promise<TelemetryEvent> {
     const timeout = opts.timeoutMs ?? 10_000;
     let box: BoundingBox | null = null;
+    await this.settled();
     if (locatorOrNull) {
       if (action === "field_disappeared") {
         box = await safeBox(locatorOrNull); // ultima posicao conhecida, se ainda visivel
@@ -542,9 +647,9 @@ export class SceneRecorder {
       }
     }
     if (opts.boxFrom) box = (await safeBox(opts.boxFrom)) ?? box;
-    const event = this.record(action, label, box, zoomScale);
-    const hold = opts.holdMs ?? 600;
-    if (PROOF_ACTIONS.includes(action) && opts.print !== false && this.page) {
+    const event = this.record(action, label, box, action === "field_disappeared" ? 1 : await this.zoomFor(opts.boxFrom ?? locatorOrNull, box, zoomScale));
+    const hold = opts.holdMs ?? (action === "loading_start" ? 600 : 1600);
+    if (PROOF_ACTIONS.includes(action) && opts.print !== false && this.page && !this.offCam) {
       // Print da prova (vira imagem anotada em out/prints): tirado depois que a tela assentou.
       await sleep(Math.min(250, hold));
       const shot = `${this.sceneId}.proof-${this.events.filter((e) => e.shot).length + 1}.png`;
@@ -618,23 +723,26 @@ export class SceneRecorder {
     const ctx = context ?? this.context;
     if (!ctx) throw new Error("finishScene: contexto ausente.");
     if (!this.cast) throw new Error(`[${this.sceneId}] a cena nao esta gravando (use startScene()).`);
+    await this.settled();
     await sleep(400);
-    const recordedSec = round3(this.elapsed());
+    const recordedSec = this.toVideo(this.elapsed());
     const endEpoch = Date.now() / 1000;
     await this.cast.stop();
     await p.close();
     await ctx.close();
     const videoPath = path.join(this.rawDir, `${this.sceneId}.mp4`);
-    this.cast.encode(this.startTime / 1000, endEpoch, videoPath);
+    this.cast.encode(this.startTime / 1000, endEpoch, videoPath, this.toVideo);
     this.cast = null;
 
+    for (const e of this.events) e.timeSec = this.toVideo(e.timeSec);
     const telemetryPath = path.join(this.rawDir, `${this.sceneId}.telemetry.json`);
     fs.writeFileSync(telemetryPath, JSON.stringify(this.events, null, 2));
     const meta: SceneRecordingMeta = {
       sceneId: this.sceneId,
-      readyAtSec: this.readyAtSec,
+      readyAtSec: 0, // o carregamento ja saiu nos cortes
       recordedSec,
-      urlTimeline: this.urlTimeline,
+      urlTimeline: this.urlTimeline.map((u) => ({ ...u, timeSec: this.toVideo(u.timeSec) })),
+      beats: this.beats.map(this.toVideo),
       viewport: { ...VIEWPORT },
     };
     const metaPath = path.join(this.rawDir, `${this.sceneId}.meta.json`);

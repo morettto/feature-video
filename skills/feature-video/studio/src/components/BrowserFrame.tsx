@@ -1,5 +1,4 @@
 import React from "react";
-import { useCurrentFrame } from "remotion";
 import { tint, THEME } from "../types";
 
 interface BrowserFrameProps {
@@ -33,9 +32,7 @@ const NavIcon: React.FC<{ d: string }> = ({ d }) => (
 
 /** Moldura de navegador elegante com barra de URL e indicador de gravacao (REC). */
 export const BrowserFrame: React.FC<BrowserFrameProps> = ({ url, width, contentHeight, chromeHeight, elapsedSec, children }) => {
-  const frame = useCurrentFrame();
   const { text, secure } = displayUrl(url);
-  const blink = 0.45 + 0.55 * Math.abs(Math.sin(frame / 14));
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
   const ss = String(Math.floor(elapsedSec % 60)).padStart(2, "0");
 
@@ -107,7 +104,7 @@ export const BrowserFrame: React.FC<BrowserFrameProps> = ({ url, width, contentH
           </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 700, color: "#FCA5A5", letterSpacing: "0.06em" }}>
-          <div style={{ width: 10, height: 10, borderRadius: 99, background: THEME.red, opacity: blink, boxShadow: `0 0 10px ${THEME.red}` }} />
+          <div style={{ width: 10, height: 10, borderRadius: 99, background: THEME.red, boxShadow: `0 0 10px ${THEME.red}` }} />
           REC
           <span style={{ color: THEME.textMuted, fontWeight: 600, fontVariantNumeric: "tabular-nums", letterSpacing: 0 }}>
             {mm}:{ss}

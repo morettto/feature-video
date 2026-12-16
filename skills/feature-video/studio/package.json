@@ -1,6 +1,6 @@
 {
   "name": "feature-video-studio",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "description": "Estudio da skill /feature-video: narracao edge-tts (gratuita) + gravacao Playwright + edicao/render em Remotion.",
   "scripts": {
@@ -13,6 +13,8 @@
     "studio": "remotion studio src/index.ts",
     "typecheck": "tsc --noEmit",
     "render": "remotion render src/index.ts FeatureDemo out/feature-demo.mp4 --codec=h264",
+    "check": "tsx scripts/check_render.ts",
+    "test": "tsx scripts/test_timeline.ts",
     "smoke": "tsx scripts/smoke_test.ts",
     "clean": "node scripts/fv.mjs run clean"
   },

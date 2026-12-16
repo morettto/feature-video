@@ -11,49 +11,51 @@
 - ❌ "Validação OK." (telegráfico demais e sem contexto)
 
 **Regras práticas:**
-- De 10 a 22 palavras por cena. Uma fala longa demais força a gravação a desacelerar; uma curta demais acelera o vídeo além de 2,2x.
+- De 10 a 25 palavras por cena, divididas em trechos com `|` (seção 2).
 - Pontue para respirar: vírgulas e dois-pontos viram pausas naturais, e o ponto final fecha a ideia.
 - Siglas comuns funcionam bem (CPF, CEP, CNPJ, PIX). Valores em reais podem ficar como "R$ 49,90".
 - Evite inglês técnico quando houver equivalente (diga "botão", não "button"). Termos consagrados como "login" e "checkout" são aceitos.
 - Nada de emojis, markdown, aspas decorativas ou caminhos de arquivo.
 - Vozes: `pt-BR-AntonioNeural` (padrão, masculina, firme) e `pt-BR-FranciscaNeural` (feminina, calorosa). Use uma voz só no vídeo inteiro.
 
-## 2. Ritmo e sincronização (audio-driven)
+## 2. Ritmo e sincronização (fala amarrada à tela)
 
-A etapa `run sync` faz as contas abaixo. **Nunca edite durações à mão.**
+A narração de cada cena demo é dividida em trechos por `|`, e a gravação marca o início de cada trecho (menos o primeiro) com `rec.beat()`. A etapa `run sync` faz as contas. **Nunca edite durações à mão.**
 
-| Grandeza | Regra |
+| Situação | O que acontece |
 |---|---|
-| Duração da cena | `ceil((áudio + 0.45s) * 30)` frames (0,45s de respiro) |
-| Transição entre cenas | `fade()` de 12 frames (0,4s) em `TransitionSeries` |
-| Duração total | soma das cenas − 12 × (nº de cenas − 1) |
-| `playbackRate` (demo) | `clamp(vídeo / (áudio + 0.45), 0.75, 2.2)` |
-| Telemetria | `tempo ajustado = (tempo − corte inicial) / playbackRate` |
+| Velocidade do app | sempre real (1x), nunca acelerada |
+| Início de um trecho | 0,15s depois que a tela chega no `rec.beat()` dele |
+| Fala mais longa que a ação | a tela espera parada no resultado até o trecho acabar |
+| Ação mais longa que a fala | a fala seguinte espera a tela (aviso acima de 5s sem fala) |
+| Fim da cena | 0,9s depois da última palavra |
+| Transição entre cenas | 12 frames (0,4s); entre cenas demo a moldura do navegador fica firme |
 
-- **Vídeo mais curto que a fala:** a gravação desacelera até 0,75x e o último frame fica congelado até a fala terminar. Nunca há tela preta.
-- **Vídeo mais longo que a fala:** acelera até 2,2x. Se ainda sobrar vídeo, a cena é **estendida** (a prova nunca é cortada) e o sync avisa. Corrija enriquecendo a narração ou dividindo a cena.
-- **Corte inicial automático:** `rec.goto()` marca quando a página ficou pronta e o sync corta a tela branca do começo do clipe.
+**Onde pôr o `rec.beat()`:**
+- O trecho descreve uma **ação** ("depois marcamos a opção"): logo antes do `humanClick`/`humanType`.
+- O trecho comenta um **resultado** ("o alerta aparece"): logo depois do `assertVisible`, antes do `markEvent`.
+- Ponha o `|` depois de vírgula, dois-pontos ou ponto: ali a voz já faz pausa, e a espera soa natural.
+
+- **Carregamento de página** não aparece: o gravador segura a tela anterior até a nova estar pronta (load, rede quieta, fontes).
+- **`rec.offCamera(fn)`** tira do vídeo o que não interessa (preparar dados, esperas longas).
 - A gravação é capturada direto do Chromium em 1920x1080 (layout 1280x720, `deviceScaleFactor` 1.5) e salva como `tmp/raw/<id>.mp4` H.264 CRF 12. O sync gera o clipe **CFR 30fps** (`-r 30`, CRF 12) com o FFmpeg embutido no Remotion e confere `r_frame_rate = avg_frame_rate = 30/1`.
 
 ## 3. Câmera (zoom automático)
 
-O `ZoomCamera` lê a telemetria (boundingBox reais do viewport 1280x720). Ele entra no evento com `spring()` (0,6s), segura até +2,2s ou até o próximo evento, e volta para a visão geral (0,8s). Ele nunca mostra bordas vazias e reduz o zoom sozinho quando o elemento é grande.
+O padrão é a **tela cheia**: zoom em tela legível só esconde contexto. A cada evento, o gravador mede o elemento real e só pede aproximação quando ela é necessária:
 
-| Ação (`TelemetryAction`) | Quando usar | `zoomScale` sugerido |
-|---|---|---|
-| `click` | qualquer clique (`humanClick`) | 1.2 |
-| `type` | digitação (`humanType`) | 1.3 |
-| `error_shown` | mensagem de erro/validação visível | 1.35 |
-| `success_shown` | toast/banner/tela de sucesso | 1.35 |
-| `field_appeared` | campo condicional que surgiu | 1.3 |
-| `field_disappeared` | campo que sumiu (use `boxFrom` com o container) | 1.0 |
-| `loading_start` | spinner/skeleton visível | 1.25 |
-| `loading_end` | resultado que substituiu o loader | 1.3 |
-| `highlight` | destacar um valor, badge, linha de tabela | 1.35 |
+| Elemento | Zoom |
+|---|---|
+| Letra predominante de 11px ou mais | nenhum |
+| Letra menor que 11px | o suficiente para equivaler a 14px, até 1,6x |
+| Controle sem texto de até 24px (ícone, "x", engrenagem) | 1,5x |
+| Checkbox/radio | mede o texto do `label` |
+| Elemento grande, que não caberia no quadro aproximado | nenhum |
 
-- Os eventos de prova (`error_shown`, `success_shown`, `field_*`, `loading_*`, `highlight`) ganham **borda pulsante + badge** com o `label`. Escreva labels de 2 a 4 palavras ("CPF obrigatório", "Pedido confirmado").
+O zoom também é descartado quando ficaria menos de 1,5s na tela. Zooms seguidos deslizam de um para o outro, sem afastar e aproximar. O parâmetro `zoomScale` só reduz o zoom medido (`1` = nunca aproximar).
+
+- Os eventos de prova (`error_shown`, `success_shown`, `field_*`, `loading_*`, `highlight`) ganham **borda + badge** com o `label`, que some quando a tela muda (próximo evento ou troca de página). Escreva labels de 2 a 4 palavras ("CPF obrigatório", "Pedido confirmado").
 - Eventos a menos de 0,2s um do outro se fundem (o mais recente vence), sem tremedeira.
-- Para uma visão geral proposital, use `zoomScale` 1.0.
 - O checklist marca ✅ cerca de 0,6s depois do **último evento de prova** da última cena de cada critério.
 
 ## 4. Legendas
@@ -105,6 +107,9 @@ Sempre comece por `node <pasta-da-skill>/scripts/fv.mjs doctor`. Ele mostra o qu
 - Para conferir um frame rápido, dentro do estúdio: `npx remotion still src/index.ts FeatureDemo out/check.png --frame=<n>`.
 - Render lento: feche outros programas ou passe `--concurrency=50%` (`run render --concurrency=50%`).
 - Vídeo dessincronizado: confirme que rodou `run sync` depois da última gravação ou narração (ele refaz os MP4 CFR e o manifesto).
+
+- Vídeo piscando: o `run render` confere todos os quadros e refaz sozinho no modo seguro (`FV_RENDER_SAFE=1`), que fica lembrado para o projeto. Para conferir um MP4 qualquer: `npm run check -- <arquivo.mp4>` dentro do estúdio.
+- Erro *N trechos e M rec.beat()*: cada `|` da narração precisa de um `rec.beat()` na gravação da mesma cena.
 
 **Licença**
 - edge-tts, Playwright e FFmpeg são gratuitos. O Remotion é gratuito para pessoas físicas e empresas com até 3 funcionários; acima disso exige licença de empresa (veja https://www.remotion.dev/docs/license/pricing).

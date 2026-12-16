@@ -25,13 +25,13 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 | `type` | `"intro" \| "demo" \| "outro"` | `demo` = gravação real do app. `intro` e `outro` são cards animados. |
 | `title` | string | Título curto exibido no topo da cena demo. |
 | `criterionId` | string? | Obrigatório em toda cena `demo`. Precisa existir em `acceptanceCriteria`. Várias cenas podem apontar para o mesmo critério: o checklist marca ✅ após o último evento de prova da última delas. |
-| `narration` | string | Fala em pt-BR natural, com 10 a 22 palavras (veja o guia de estilo). |
+| `narration` | string | Fala em pt-BR natural, com 10 a 25 palavras (veja o guia de estilo). Em cenas `demo`, `\|` separa os trechos; cada um começa no `rec.beat()` correspondente da gravação. O `\|` não é falado. |
 | `uiStepsDescription` | string? | O que o Playwright vai fazer na cena. Serve de guia para escrever o `tmp/record_feature.ts`. |
 | `lookFor` | string? | **Didática (recomendado em toda cena demo).** O que o espectador deve observar, em até ~8 palavras: `"o alerta vermelho abaixo do e-mail"`. Aparece no cartão de capítulo e como selo "Observe" durante a cena. |
 
-**Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (2,2 s) com o texto do critério e o `lookFor`. O app fica parado no primeiro quadro durante o cartão e começa a rodar logo depois; a narração já começa junto com o cartão, então abra a fala apresentando o critério ("Primeiro, vamos testar..."). Para desligar: `run sync -- --no-chapters`.
+**Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (2,2 s) com o texto do critério e o `lookFor`. O cartão é lido em silêncio; o app e a narração começam juntos quando ele sai. Para desligar: `run sync -- --no-chapters`.
 
-**Validações automáticas do `run sync`:** ids únicos, `type` válido, `criterionId` existente, todo critério coberto por pelo menos uma cena `demo` (senão o sync falha), aviso se a primeira cena não for `intro` ou a última não for `outro`.
+**Validações automáticas do `run sync`:** ids únicos, `type` válido, `criterionId` existente, todo critério coberto por pelo menos uma cena `demo` e um `rec.beat()` para cada `|` da narração (senão o sync falha), aviso se a primeira cena não for `intro` ou a última não for `outro`.
 
 ## Exemplo completo e comentado
 
@@ -71,36 +71,36 @@ O que os comentários explicam:
       "type": "demo",
       "title": "CPF obrigatório",
       "criterionId": "ca-01",
-      "narration": "Primeiro, vamos testar a validação: ao tentar finalizar sem o CPF, o sistema bloqueia o envio e exibe o alerta em vermelho.",
+      "narration": "Primeiro, vamos testar a validação: ao tentar finalizar sem o CPF, | o sistema bloqueia o envio e exibe o alerta em vermelho.",
       "lookFor": "o alerta vermelho no campo CPF",
-      "uiStepsDescription": "Abrir /checkout; clicar em Finalizar pedido com CPF vazio; marcar error_shown no alerta."
+      "uiStepsDescription": "Abrir /checkout; clicar em Finalizar pedido com CPF vazio; beat; marcar error_shown no alerta."
     },
     {
       "id": "ca-02",
       "type": "demo",
       "title": "Endereço alternativo",
       "criterionId": "ca-02",
-      "narration": "Marcando a entrega em outro endereço, o campo aparece na hora. Desmarcando, ele some e o formulário volta ao normal.",
+      "narration": "Marcando a entrega em outro endereço, | o campo aparece na hora. | Desmarcando, ele some e o formulário volta ao normal.",
       "lookFor": "o campo de endereço surgindo e sumindo",
-      "uiStepsDescription": "Clicar no checkbox; field_appeared no campo; digitar endereço; desmarcar; field_disappeared."
+      "uiStepsDescription": "Clicar no checkbox; beat; field_appeared no campo; digitar endereço; beat; desmarcar; field_disappeared."
     },
     {
       "id": "ca-03a",
       "type": "demo",
       "title": "Pagamento em processamento",
       "criterionId": "ca-03",
-      "narration": "Agora com um CPF válido, finalizamos o pedido e o loader mostra que o pagamento está sendo processado.",
+      "narration": "Agora com um CPF válido, finalizamos o pedido, | e o loader mostra que o pagamento está sendo processado.",
       "lookFor": "o loader no botão de pagamento",
-      "uiStepsDescription": "Digitar CPF válido; clicar Finalizar; loading_start no spinner."
+      "uiStepsDescription": "Digitar CPF válido; clicar Finalizar; beat; loading_start no spinner."
     },
     {
       "id": "ca-03b",
       "type": "demo",
       "title": "Pedido confirmado",
       "criterionId": "ca-03",
-      "narration": "Em poucos segundos, o pedido é confirmado e o número aparece no aviso de sucesso.",
+      "narration": "Em poucos segundos, | o pedido é confirmado e o número aparece no aviso de sucesso.",
       "lookFor": "o aviso verde com o número do pedido",
-      "uiStepsDescription": "Aguardar o toast; success_shown com o número do pedido."
+      "uiStepsDescription": "Aguardar o toast; beat; success_shown com o número do pedido."
     },
     {
       "id": "outro",
@@ -114,7 +114,7 @@ O que os comentários explicam:
 
 ## Boas práticas
 
-- **Uma ideia por cena.** Se a narração passar de 22 palavras, divida a cena (`ca-03a`, `ca-03b`).
+- **Uma ideia por cena.** Se a narração passar de 25 palavras, divida a cena (`ca-03a`, `ca-03b`).
 - **A narração descreve o que se vê.** Escreva no presente e na ordem dos eventos gravados: ação → reação da UI → resultado.
 - **Abertura e encerramento curtos:** de 12 a 20 palavras cada. A abertura anuncia o que será comprovado; o encerramento confirma.
 - **Os rótulos dos critérios** são exibidos no HUD e no encerramento: frases curtas, sem jargão técnico.

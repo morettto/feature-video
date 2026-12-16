@@ -1,10 +1,10 @@
 import React from "react";
-import { AbsoluteFill, Freeze, Html5Audio, OffthreadVideo, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Freeze, Html5Audio, interpolate, OffthreadVideo, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BrowserFrame } from "./BrowserFrame";
 import { CaptionsBar } from "./CaptionsBar";
 import { ZoomCamera } from "./ZoomCamera";
 import { ChapterCard, LookForPill } from "./ChapterCard";
-import { CHAPTER_SEC, tint, LAYOUT, THEME, type ManifestScene, type RenderManifest, type UrlMark } from "../types";
+import { CHAPTER_SEC, sourceTimeAt, tint, LAYOUT, THEME, type ManifestScene, type RenderManifest, type UrlMark } from "../types";
 
 function urlAt(timeline: UrlMark[] | undefined, timeSec: number, fallback: string): string {
   if (!timeline?.length) return fallback;
@@ -14,9 +14,8 @@ function urlAt(timeline: UrlMark[] | undefined, timeSec: number, fallback: strin
 }
 
 /**
- * Cena principal: video CFR do app real (com playbackRate audio-driven) dentro do navegador,
- * camera guiada pela telemetria, narracao e legendas. Se o video acabar antes da fala,
- * o ultimo frame fica congelado ate a narracao terminar (nunca tela preta).
+ * Cena principal: video do app real, sempre em velocidade real, dentro do navegador. O timeMap diz
+ * qual quadro da gravacao aparece em cada instante; enquanto a fala termina, a tela espera parada.
  */
 export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScene }> = ({ manifest, scene }) => {
   const frame = useCurrentFrame();
@@ -24,14 +23,25 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
   const { browser, header } = LAYOUT;
   const criterion = manifest.acceptanceCriteria.find((c) => c.id === scene.criterionId);
   const timeSec = frame / fps;
-  const rate = scene.playbackRate ?? 1;
-  const startFrame = Math.round((scene.videoStartSec ?? 0) * fps);
-  const lastPlayableFrame = Math.max(0, startFrame + Math.floor(((scene.videoDurationSec ?? 0) / rate) * fps) - 2);
-  const enter = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 20 });
+  const lastClipFrame = Math.max(0, Math.floor((scene.videoDurationSec ?? 0) * fps) - 2);
+  const clipFrame = Math.min(lastClipFrame, Math.round(sourceTimeAt(scene.timeMap ?? [], timeSec) * fps));
+  const enter = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 12 });
+  // Os textos saem antes da proxima cena entrar; a moldura do navegador fica firme (sem piscar na troca).
+  const leaveAt = scene.durationInFrames - manifest.transitionFrames;
+  const leave = interpolate(frame, [leaveAt - 6, leaveAt], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
   return (
     <AbsoluteFill style={{ fontFamily: THEME.fontFamily, color: THEME.text }}>
-      <Html5Audio src={staticFile(scene.audioPublicPath)} />
+      {(scene.audioSegments ?? []).map((a) => {
+        const from = Math.round(a.atSec * fps);
+        const trimBefore = Math.round(a.fromSec * fps);
+        const length = Math.max(1, Math.round(a.toSec * fps) - trimBefore);
+        return (
+          <Sequence key={a.fromSec} from={from} durationInFrames={length} layout="none">
+            <Html5Audio src={staticFile(scene.audioPublicPath)} trimBefore={trimBefore} />
+          </Sequence>
+        );
+      })}
 
       <div
         style={{
@@ -42,8 +52,7 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
           display: "flex",
           alignItems: "center",
           gap: 14,
-          opacity: enter,
-          transform: `translateY(${(1 - enter) * -8}px)`,
+          opacity: Math.min(enter, leave),
         }}
       >
         {criterion ? (
@@ -71,8 +80,6 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
           position: "absolute",
           left: browser.x,
           top: browser.y,
-          transform: `scale(${0.98 + 0.02 * enter})`,
-          transformOrigin: "50% 40%",
         }}
       >
         <BrowserFrame
@@ -85,21 +92,18 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
           {scene.videoPublicPath ? (
             <ZoomCamera
               telemetry={scene.telemetry}
+              urlTimeline={scene.urlTimeline}
               viewportWidth={manifest.viewportWidth}
               viewportHeight={manifest.viewportHeight}
               width={browser.contentWidth}
               height={browser.contentHeight}
             >
-              {/* Antes do inicio (cartao de capitulo) o 1o quadro fica parado; no fim, o ultimo. */}
-              <Freeze frame={frame < startFrame ? startFrame : lastPlayableFrame} active={frame < startFrame || frame > lastPlayableFrame}>
-                <Sequence from={startFrame} layout="none">
-                  <OffthreadVideo
-                    src={staticFile(scene.videoPublicPath)}
-                    playbackRate={rate}
-                    muted
-                    style={{ width: browser.contentWidth, height: browser.contentHeight, display: "block" }}
-                  />
-                </Sequence>
+              <Freeze frame={clipFrame}>
+                <OffthreadVideo
+                  src={staticFile(scene.videoPublicPath)}
+                  muted
+                  style={{ width: browser.contentWidth, height: browser.contentHeight, display: "block" }}
+                />
               </Freeze>
             </ZoomCamera>
           ) : (
@@ -110,7 +114,7 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
         </BrowserFrame>
       </div>
 
-      {scene.lookFor ? <LookForPill text={scene.lookFor} delayFrames={scene.chapter ? Math.round(CHAPTER_SEC * fps) - 6 : 10} /> : null}
+      {scene.lookFor ? <LookForPill text={scene.lookFor} delayFrames={scene.chapter ? Math.round(CHAPTER_SEC * fps) - 6 : 10} opacity={leave} /> : null}
       {scene.chapter && criterion ? (
         <ChapterCard index={scene.chapter.index} total={scene.chapter.total} label={criterion.label} lookFor={scene.lookFor} />
       ) : null}

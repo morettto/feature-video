@@ -67,7 +67,8 @@ Leia **só** os arquivos de tela necessários para escrever os seletores (rotas,
 
 **`.feature-video-studio/tmp/storyboard.json`**, no formato de `references/storyboard-schema.md`:
 - Cenas `intro` → uma ou mais `demo` por critério (com `criterionId`) → `outro`. Ids viram nomes de arquivo (`intro`, `ca-01`, `ca-02b`, `outro`).
-- Narração natural em pt-BR, 10 a 22 palavras por cena, sem ler código, URLs ou símbolos. A primeira cena de cada critério apresenta o critério.
+- Narração natural em pt-BR, 10 a 25 palavras por cena, sem ler código, URLs ou símbolos. A primeira cena de cada critério apresenta o critério.
+- **Fala amarrada à tela:** em toda cena demo, separe a narração em trechos com `|`, um por momento da tela, sempre depois de pontuação. Cada `|` corresponde a um `await rec.beat()` na gravação, na mesma ordem: o trecho só começa quando a tela chega ali. Ex.: `"Primeiro, tentamos finalizar o pedido sem informar o CPF: | o sistema bloqueia, com o alerta em vermelho."`. O trecho de uma ação longa (preencher formulário, calcular) precisa de fala à altura.
 - Toda cena demo com `lookFor` curto ("o alerta vermelho abaixo do e-mail"). `changesSummary`: 2 a 5 itens do diff. Cor clara no app (tema/CSS)? Preencha `brand: { "name", "accent" }`.
 
 **Assim que salvar o storyboard, comece a narração em segundo plano**: `node .feature-video-studio/scripts/fv.mjs run tts` (não espere). A voz é a etapa mais longa em PC sem placa de vídeo e só depende do roteiro: ela anda enquanto você escreve o script de gravação. O `run all` espera essa narração terminar e reaproveita tudo, sem gerar duas vezes. Se você mudar uma fala depois, só ela é refeita.
@@ -91,6 +92,7 @@ async function main(): Promise<void> {
       await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "Enviar sem CPF");
       const erro = page.getByRole("alert").filter({ hasText: "CPF" });
       await rec.assertVisible(erro, { hasText: "CPF" }); // prova real ANTES de marcar
+      await rec.beat(); // o resultado já está na tela: começa o trecho depois do "|"
       await rec.markEvent(erro, "error_shown", "Validação de CPF");
     });
 
@@ -100,19 +102,23 @@ async function main(): Promise<void> {
       await rec.humanClick(outro, "Outro endereço");
       const campo = page.getByLabel("Endereço de entrega");
       await rec.assertVisible(campo);
-      await rec.markEvent(campo, "field_appeared", "Campo condicional exibido", 1.3);
+      await rec.beat();
+      await rec.markEvent(campo, "field_appeared", "Campo condicional exibido");
       await rec.humanType(campo, "Rua das Flores, 123", "Endereço alternativo");
+      await rec.beat(); // "desmarcando...": antes da ação que o trecho descreve
       await rec.humanClick(outro, "Desmarcar");
-      await rec.markEvent(campo, "field_disappeared", "Campo ocultado", 1.0, { boxFrom: page.locator("form") });
+      await rec.markEvent(campo, "field_disappeared", "Campo ocultado", undefined, { boxFrom: page.locator("form") });
     });
 
     await rec.recordScene("ca-03", async ({ page }) => {
       await rec.goto(`${APP}/checkout`);
       await rec.humanType(page.getByLabel("CPF"), "123.456.789-09", "CPF válido");
       await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "Finalizar");
-      await rec.markEvent(page.getByRole("progressbar"), "loading_start", "Processando", 1.25, { holdMs: 200 });
+      await rec.beat();
+      await rec.markEvent(page.getByRole("progressbar"), "loading_start", "Processando");
       const ok = page.getByRole("status").filter({ hasText: "confirmado" });
       await rec.assertVisible(ok, { hasText: "confirmado" });
+      await rec.beat();
       await rec.markEvent(ok, "success_shown", "Pedido confirmado");
       await rec.pause(700);
     });
@@ -124,18 +130,27 @@ async function main(): Promise<void> {
 main().catch((err) => { console.error(err); process.exit(1); });
 ```
 
-Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`loading_end`, `success_shown`, `highlight`. Cada critério precisa de pelo menos um evento de prova com elemento visível (vira zoom no vídeo e print). Para gravar o Passo 4, não é preciso mexer em `src/` nem ler outras skills.
+Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`loading_end`, `success_shown`, `highlight`. Cada critério precisa de pelo menos um evento de prova com elemento visível (vira destaque no vídeo e print). Para gravar o Passo 4, não é preciso mexer em `src/` nem ler outras skills.
+
+**Ritmo e câmera (já automáticos, não mexa):**
+- O app aparece em velocidade real. Se a fala é mais longa, a tela espera parada no resultado; se a ação é mais longa, a fala espera.
+- **Zoom só quando não dá para ler:** o gravador mede a letra e o tamanho do elemento e só aproxima letra miúda (< 11px) ou ícone pequeno sem texto. Não passe `zoomScale`; `1` desliga o zoom naquele evento.
+- Carregamento de página (tela branca, esqueleto) sai sozinho do vídeo. Navegue e aja sempre pelos métodos do `rec`.
+- Preparação que não interessa a quem assiste (encher o carrinho, recriar dados, devolver cenário, cálculo demorado), inclusive logo depois do `goto`: `await rec.offCamera(async () => { ... })`. Não narre o que está fora do vídeo.
 
 ## Passo 5: gerar
 
 `node .feature-video-studio/scripts/fv.mjs run all`
 
-Termina a narração (se já começou no Passo 4, só espera) **e** grava ao mesmo tempo, depois prints → sincronização → render Full HD, e termina com `VIDEO PRONTO`. Para na primeira etapa com problema dizendo o que corrigir; o que já deu certo fica em cache.
+Termina a narração (se já começou no Passo 4, só espera) **e** grava ao mesmo tempo, depois prints → sincronização → render Full HD → conferência de todos os quadros (se algum piscar, renderiza de novo em modo seguro), e termina com `VIDEO PRONTO`. Para na primeira etapa com problema dizendo o que corrigir; o que já deu certo fica em cache.
 
 - Seletor/assert falhou: veja `tmp/raw/<id>.error.png`, corrija o script e regrave só a cena (`FV_ONLY=<id>`; no PowerShell `$env:FV_ONLY="<id>"`) com `run record`, depois `run all`. `FV_HEADED=1` mostra o navegador.
-- Avisos do `sync`: *gravação longa demais* → enriqueça a narração ou divida a cena; *sem evento de prova* → corrija o script; *critérios sem cena* → grave-os (nunca `--allow-uncovered` na entrega).
+- Erro do `sync` *N trechos e M rec.beat()*: acerte a quantidade (um `rec.beat()` por `|`) e regrave a cena.
+- Avisos do `sync`, corrija todos antes de entregar: *tela sem fala* → fale mais naquele trecho ou use `rec.offCamera()`; *acaba sem pontuação* → mova o `|`; *sem evento de prova* → corrija o script; *critérios sem cena* → grave-os (nunca `--allow-uncovered` na entrega).
 - Mudou só o texto: `run all` de novo (só o áudio é refeito).
 - Editou algo em `src/`: rode `run typecheck` antes.
+
+**Antes de entregar, assista por amostragem:** extraia um quadro logo depois do início de cada trecho (tempos em `out/feature-demo.srt`) e confirme que a tela já mostra o que a fala diz.
 
 **Responda ao usuário** com: caminho do MP4 (e do `.srt` e de `out/prints`), duração, critérios comprovados (id → cena → evento), a voz usada e avisos.
 

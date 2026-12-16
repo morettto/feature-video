@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.2.0
+
+Correções a partir de um vídeo real de 12 critérios (3min22) que saiu piscando, com zoom sem motivo e com a fala à frente da tela.
+
+- **Fala amarrada à tela.** A narração das cenas demo é dividida por `|` e a gravação marca cada ponto com `rec.beat()`: o trecho só começa quando a tela chega ali. Antes, a fala corria solta sobre o vídeo esticado. O `sync` falha se as quantidades não baterem e avisa sobre tela sem fala por mais de 5s.
+- **Velocidade real.** O app não é mais acelerado (chegava a 2,2x). Se a fala é mais longa, a tela espera parada no resultado. Cursor, cliques e digitação mais calmos; cada resultado fica pelo menos 1,6s na tela.
+- **Zoom só quando não dá para ler.** O gravador mede a letra e o tamanho do elemento: só letra menor que 11px ou ícone de até 24px sem texto aproxima. Antes, todo clique, digitação e prova dava zoom. `zoomScale` agora só reduz.
+- **Fim das piscadas.**
+  - O Chrome do render desenha cada camada em um bloco só (antes, vários, que podiam chegar trocados ou vazios). No vídeo do relato, mais de 200 dos 6085 quadros saíram assim.
+  - Todos os quadros do MP4 são conferidos depois do render (`npm run check`). O que já pisca na gravação (modal abrindo) é do app e não conta. Se algum quadro piscar, o vídeo é refeito com menos abas em paralelo, e o projeto passa a usar esse modo.
+  - Carregamento de página (branco, esqueleto, letra faltando) não entra mais no vídeo.
+  - A moldura do navegador não escurece mais entre cenas; o destaque para de pulsar e some quando a tela muda.
+- **Rolagem suave de verdade.** A rolagem até o elemento nunca era animada (a página pulava).
+- Novo `rec.offCamera(fn)`: tira do vídeo preparação de dados e esperas longas.
+
+**Ao atualizar:** roteiros antigos sem `|` ainda geram vídeo, com aviso. Regrave as cenas (`run record`) para ganhar o novo ritmo. `rec.markReady()` e `DEFAULT_ZOOM` saíram.
+
 ## 3.1.0
 
 Medido com o vídeo de 5 features (10 cenas, 61 s de narração), do zero, num Ryzen 9 5900X:

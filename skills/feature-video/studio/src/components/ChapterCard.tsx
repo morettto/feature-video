@@ -82,7 +82,7 @@ export const ChapterCard: React.FC<{ index: number; total: number; label: string
 };
 
 /** Lembrete discreto e persistente do que observar, no cabecalho da cena (depois do capitulo). */
-export const LookForPill: React.FC<{ text: string; delayFrames: number }> = ({ text, delayFrames }) => {
+export const LookForPill: React.FC<{ text: string; delayFrames: number; opacity?: number }> = ({ text, delayFrames, opacity = 1 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const enter = spring({ frame: frame - delayFrames, fps, config: { damping: 200 }, durationInFrames: 16 });
@@ -109,7 +109,7 @@ export const LookForPill: React.FC<{ text: string; delayFrames: number }> = ({ t
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",
-        opacity: enter,
+        opacity: Math.min(enter, opacity),
         transform: `translateX(${(1 - enter) * 16}px)`,
       }}
     >

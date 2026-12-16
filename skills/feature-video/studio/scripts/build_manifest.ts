@@ -5,8 +5,8 @@
  *  2. Cenas "demo": converte tmp/raw/<id>.mp4 (captura Full HD) -> public/assets/clips/<id>.mp4 (CFR 30fps),
  *     mede a duracao real com ffprobe e le a telemetria.
  *  3. Copia tmp/audio/<id>.mp3 -> public/assets/audio/<id>.mp3.
- *  4. Calcula duracoes a partir do AUDIO REAL: frames = ceil((audio + 0.45) * 30),
- *     playbackRate = clamp(video / (audio + 0.45), 0.75, 2.2) e telemetria / playbackRate.
+ *  4. Amarra cada trecho da fala ("|" na narracao) ao rec.beat() da gravacao (timeline.ts): a tela roda em
+ *     velocidade real, a fala nunca adianta a tela e a tela espera parada enquanto a fala termina.
  *  5. Escreve src/manifest.json (+ out/feature-demo.srt com as legendas).
  *
  * Uso: node scripts/fv.mjs run sync [--allow-uncovered] [--reencode]
@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { serializeSrt, type Caption } from "@remotion/captions";
 import { mediaBinary } from "./media";
+import { buildTimeline, outputTime, phraseCuts, retimeWords, splitNarration } from "./timeline";
 import {
   CHAPTER_SEC,
   chunkWords,
@@ -26,6 +27,7 @@ import {
   type SceneRecordingMeta,
   type Storyboard,
   type TelemetryEvent,
+  type TimePoint,
   type UrlMark,
 } from "../src/types";
 
@@ -42,8 +44,8 @@ const SRT_PATH = path.join(STUDIO_ROOT, "out", "feature-demo.srt");
 const FPS = 30;
 const BREATHING_SEC = 0.45;
 const TRANSITION_FRAMES = 12;
-const MIN_RATE = 0.75;
-const MAX_RATE = 2.2;
+/** Tela sem fala por mais que isso (s) num trecho: cansa; o sync avisa. */
+const MAX_SILENCE_SEC = 5;
 /** Mantem um respiro antes do instante em que a pagina ficou pronta. */
 const TRIM_LEAD_SEC = 0.15;
 
@@ -142,15 +144,15 @@ function validateStoryboard(sb: Storyboard): void {
   if (sb.scenes[sb.scenes.length - 1].type !== "outro") warn("a ultima cena nao e 'outro'");
 }
 
-function adjustTelemetry(events: TelemetryEvent[], trimSec: number, rate: number, maxSec: number): TelemetryEvent[] {
+function adjustTelemetry(events: TelemetryEvent[], trimSec: number, map: TimePoint[]): TelemetryEvent[] {
   return events
-    .map((e) => ({ ...e, timeSec: round3(Math.min(maxSec, Math.max(0, (e.timeSec - trimSec) / rate))) }))
+    .map((e) => ({ ...e, timeSec: round3(outputTime(map, Math.max(0, e.timeSec - trimSec))) }))
     .sort((a, b) => a.timeSec - b.timeSec);
 }
 
-function adjustUrlTimeline(marks: UrlMark[], trimSec: number, rate: number): UrlMark[] {
+function adjustUrlTimeline(marks: UrlMark[], trimSec: number, map: TimePoint[]): UrlMark[] {
   const real = marks.filter((m) => m.url && m.url !== "about:blank");
-  const adjusted = real.map((m) => ({ url: m.url, timeSec: round3(Math.max(0, (m.timeSec - trimSec) / rate)) }));
+  const adjusted = real.map((m) => ({ url: m.url, timeSec: round3(outputTime(map, Math.max(0, m.timeSec - trimSec))) }));
   if (adjusted.length > 0) adjusted[0] = { ...adjusted[0], timeSec: 0 };
   return adjusted;
 }
@@ -225,21 +227,25 @@ function main(): void {
       const isChapter = !!sb.criterionId && !chapterSeen.has(sb.criterionId) && !NO_CHAPTERS;
       if (sb.criterionId) chapterSeen.add(sb.criterionId);
       const lead = isChapter ? CHAPTER_SEC : 0;
-      const windowSec = Math.max(1, baseSec - lead);
-      const rawRate = videoDurationSec / windowSec;
-      const playbackRate = Math.min(MAX_RATE, Math.max(MIN_RATE, Number(rawRate.toFixed(3))));
-      const videoPlaySec = videoDurationSec / playbackRate;
-      if (videoPlaySec + lead > baseSec + 1 / FPS) {
-        // Mesmo a 2.2x o video passa da narracao: estende a cena para NUNCA cortar a prova do criterio.
-        durationInFrames = Math.ceil((videoPlaySec + lead) * FPS);
-        warn(
-          `${sb.id}: gravacao longa demais para a narracao (${videoDurationSec.toFixed(1)}s de video vs ${audioDurationSec.toFixed(1)}s de fala). ` +
-            `A cena foi estendida para ${(durationInFrames / FPS).toFixed(1)}s com ${(videoPlaySec - baseSec).toFixed(1)}s sem fala: ` +
-            `enriqueca a narracao ou divida a cena e rode tts + sync de novo.`,
+      const phrases = splitNarration(sb.narration);
+      const beats = (meta?.beats ?? []).map((t) => Math.max(0, t - trimSec));
+      if (beats.length !== phrases.length - 1) {
+        fail(
+          `${sb.id}: a narracao tem ${phrases.length} trecho(s) (separados por "|") e a gravacao marcou ${beats.length} rec.beat(); ` +
+            `precisa de exatamente ${phrases.length - 1}. Cada "|" da fala corresponde a um rec.beat() no ponto da tela que ela descreve.`,
         );
       }
+      if (phrases.length === 1) warn(`${sb.id}: narracao sem "|": a fala nao acompanha a tela. Separe em trechos e marque rec.beat() na gravacao`);
+      phrases.slice(0, -1).forEach((p) => {
+        if (!/[.,:;!?…]$/.test(p)) warn(`${sb.id}: o trecho "...${p.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto, senao a frase e cortada no meio`);
+      });
+      const tl = buildTimeline({ videoSec: videoDurationSec, beats, cuts: phraseCuts(phrases, audio.words), audioSec: audioDurationSec, leadSec: lead });
+      tl.silences.forEach((sec, k) => {
+        if (sec > MAX_SILENCE_SEC) warn(`${sb.id}: ${sec.toFixed(1)}s de tela sem fala depois de "${phrases[k].slice(0, 40)}...": fale mais nesse trecho ou use rec.offCamera() no que nao interessa`);
+      });
+      durationInFrames = Math.ceil(tl.durationSec * FPS);
 
-      const adjusted = adjustTelemetry(telemetry, trimSec, playbackRate, videoPlaySec).map((e) => ({ ...e, timeSec: round3(e.timeSec + lead) }));
+      const adjusted = adjustTelemetry(telemetry, trimSec, tl.timeMap);
       const proofs = adjusted.filter((e) => PROOF_ACTIONS.includes(e.action));
       if (proofs.length === 0) warn(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio pode nao ficar evidente`);
       for (const p of proofs) if (!p.box && p.action !== "field_disappeared") warn(`${sb.id}: evento "${p.label}" sem boundingBox (sem zoom/destaque)`);
@@ -248,12 +254,14 @@ function main(): void {
         durationInFrames,
         videoPublicPath: `assets/clips/${sb.id}.mp4`,
         videoDurationSec,
-        playbackRate,
+        timeMap: tl.timeMap,
+        audioSegments: tl.audio,
+        words: retimeWords(audio.words, tl.audio),
         telemetry: adjusted,
-        urlTimeline: adjustUrlTimeline(meta?.urlTimeline ?? [], trimSec, playbackRate).map((m) => ({ ...m, timeSec: round3(m.timeSec + lead) })),
+        urlTimeline: adjustUrlTimeline(meta?.urlTimeline ?? [], trimSec, tl.timeMap),
         ...(lead ? { videoStartSec: lead } : {}),
       });
-      report.push([sb.id, sb.type, audioDurationSec.toFixed(2), videoDurationSec.toFixed(2), `${playbackRate}x`, String(durationInFrames), String(adjusted.length)]);
+      report.push([sb.id, sb.type, audioDurationSec.toFixed(2), videoDurationSec.toFixed(2), String(phrases.length), String(durationInFrames), String(adjusted.length)]);
     } else {
       report.push([sb.id, sb.type, audioDurationSec.toFixed(2), "-", "-", String(durationInFrames), "-"]);
     }
@@ -318,7 +326,7 @@ function main(): void {
   fs.writeFileSync(SRT_PATH, serializeSrt({ lines }) + "\n");
 
   const totalFrames = scenes.reduce((acc, s) => acc + s.durationInFrames, 0) - (scenes.length - 1) * TRANSITION_FRAMES;
-  const header = ["cena", "tipo", "audio(s)", "video(s)", "rate", "frames", "eventos"];
+  const header = ["cena", "tipo", "audio(s)", "video(s)", "trechos", "frames", "eventos"];
   const widths = header.map((h, i) => Math.max(h.length, ...report.map((r) => r[i].length)));
   const fmt = (row: string[]) => row.map((c, i) => c.padEnd(widths[i])).join("  ");
   console.log(`\n${fmt(header)}\n${widths.map((w) => "-".repeat(w)).join("  ")}`);

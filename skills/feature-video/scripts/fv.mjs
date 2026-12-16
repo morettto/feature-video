@@ -986,7 +986,23 @@ async function run(ctx, stepName, extra, opts) {
     return 1;
   }
   const env = { ...process.env, ...mediaEnv(ctx) };
-  const code = await liveAsync("npm", ["run", stepName, ...(extra.length ? ["--", ...extra] : [])], { cwd: ctx.studioDir, shell: true, env });
+  const npm = (name, args = [], more = {}) => liveAsync("npm", ["run", name, ...(args.length ? ["--", ...args] : [])], { cwd: ctx.studioDir, shell: true, env: { ...env, ...more } });
+  // Este PC ja corrompeu quadros antes: vai direto no modo seguro.
+  const safe = { FV_RENDER_SAFE: "1" };
+  const startSafe = stepName === "render" && (env.FV_RENDER_SAFE === "1" || loadState(ctx).renderSafe === true);
+  let code = await npm(stepName, extra, startSafe ? safe : {});
+  if (stepName === "render" && code === 0 && !extra.length) {
+    // Nenhum video sai piscando sem aviso: todos os quadros sao conferidos.
+    let check = await npm("check");
+    if (check === 3 && !startSafe) {
+      out("\n[render] quadros piscando: renderizando de novo no modo seguro (2 abas por vez, mais lento)...");
+      code = await npm("render", [], safe);
+      if (code === 0) check = await npm("check");
+      if (code === 0 && check === 0) saveState(ctx, { renderSafe: true });
+    }
+    if (code === 0 && check === 3) out("\n!! [render] ainda pisca no modo seguro: olhe os instantes acima no video.");
+    else if (code === 0) code = check;
+  }
   if (stepName === "smoke" && code === 0 && !extra.includes("--reuse-audio")) {
     const now = new Date().toISOString();
     saveState(ctx, { smokePassedAt: now, edgeTtsVerifiedAt: now });

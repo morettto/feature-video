@@ -136,7 +136,7 @@ function smokeStoryboard(): Storyboard {
         title: "Validação de CPF e campo condicional",
         criterionId: "ca-01",
         narration:
-          "Ao finalizar sem CPF, o pedido é bloqueado e o alerta aparece em vermelho. Marcando outra entrega, o campo de endereço surge na hora.",
+          "Ao finalizar sem CPF, | o pedido é bloqueado e o alerta aparece em vermelho. | Marcando outra entrega, o campo de endereço surge na hora.",
         uiStepsDescription: "Clicar em Finalizar sem CPF -> erro; marcar 'Entregar em outro endereço' -> campo aparece; digitar o endereço.",
       },
     ],
@@ -152,11 +152,13 @@ async function recordSmoke(): Promise<TelemetryEvent[]> {
       await rec.humanClick(page.locator("#submit"), "Finalizar sem CPF");
       const erro = page.locator("#cpf-error");
       await rec.assertVisible(erro, { hasText: "CPF" });
+      await rec.beat();
       await rec.markEvent(erro, "error_shown", "Validação de CPF");
+      await rec.beat();
       await rec.humanClick(page.locator("label.check"), "Entregar em outro endereço");
       const campo = page.locator("#address-field");
       await rec.assertVisible(campo);
-      await rec.markEvent(campo, "field_appeared", "Campo condicional exibido", 1.3);
+      await rec.markEvent(campo, "field_appeared", "Campo condicional exibido");
       await rec.humanType(page.locator("#address"), "Rua das Flores, 123", "Endereço alternativo");
       await rec.assertValue(page.locator("#address"), "Rua das Flores, 123");
       await rec.pause(500);

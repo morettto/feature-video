@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { PROOF_ACTIONS, THEME, type TelemetryAction, type TelemetryEvent } from "../types";
+import { PROOF_ACTIONS, THEME, type TelemetryAction, type TelemetryEvent, type UrlMark } from "../types";
 
 /** Estado da camera: escala + ponto focal normalizado (0..1) no viewport gravado. */
 interface Cam {
@@ -17,6 +17,7 @@ interface Keyframe {
 
 interface ZoomCameraProps {
   telemetry: TelemetryEvent[];
+  urlTimeline?: UrlMark[];
   viewportWidth: number;
   viewportHeight: number;
   /** Tamanho exibido do video (area de conteudo do BrowserFrame). */
@@ -28,6 +29,10 @@ interface ZoomCameraProps {
 }
 
 const OVERVIEW: Cam = { s: 1, fx: 0.5, fy: 0.5 };
+/** Abaixo disso o zoom nao ajuda a ler. */
+const MIN_ZOOM = 1.15;
+/** Um zoom que nao fica na tela por pelo menos este tempo (s) vira tremida: nao acontece. */
+const MIN_ZOOM_SEC = 1.5;
 const CLAMP = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const mix = (a: Cam, b: Cam, t: number): Cam => ({
@@ -48,15 +53,15 @@ const ACTION_COLORS: Partial<Record<TelemetryAction, string>> = {
 
 function targetFor(ev: TelemetryEvent, vw: number, vh: number): Cam {
   if (!ev.box) return OVERVIEW;
-  const desired = ev.zoomScale ?? 1.35;
-  if (desired <= 1.001) return OVERVIEW;
+  const desired = ev.zoomScale ?? 1; // a gravacao so pede zoom quando o elemento nao da para ler
   // nunca corta elementos grandes: limita o zoom para o elemento (com folga) caber no quadro
   const fit = Math.min(vw / (ev.box.width * 1.3), vh / (ev.box.height * 1.6));
-  const s = Math.max(1, Math.min(desired, fit));
+  const s = Math.min(desired, fit);
+  if (s < MIN_ZOOM) return OVERVIEW; // aproximacao que nao muda a leitura so esconde contexto
   return { s, fx: (ev.box.x + ev.box.width / 2) / vw, fy: (ev.box.y + ev.box.height / 2) / vh };
 }
 
-/** Converte a telemetria em keyframes: entra no evento, segura ate +holdSec (ou ate o proximo) e volta. */
+/** Keyframes so dos eventos que precisam de zoom: entra, segura ate +holdSec (ou ate a tela mudar de assunto) e volta. */
 function buildKeyframes(events: TelemetryEvent[], fps: number, vw: number, vh: number, holdSec: number): Keyframe[] {
   const sorted = [...events].sort((a, b) => a.timeSec - b.timeSec);
   const keyframes: Keyframe[] = [];
@@ -73,9 +78,16 @@ function buildKeyframes(events: TelemetryEvent[], fps: number, vw: number, vh: n
     const start = Math.round(ev.timeSec * fps);
     const next = sorted[i + 1];
     const nextStart = next ? Math.round(next.timeSec * fps) : Infinity;
-    push({ frame: start, target: targetFor(ev, vw, vh), durationInFrames: Math.round(0.6 * fps) });
-    const end = Math.min(start + Math.round(holdSec * fps), nextStart);
-    if (end < nextStart) push({ frame: end, target: OVERVIEW, durationInFrames: Math.round(0.8 * fps) });
+    const target = targetFor(ev, vw, vh);
+    const nextZooms = !!next && targetFor(next, vw, vh).s > 1;
+    if (target.s === 1 || (!nextZooms && nextStart - start < MIN_ZOOM_SEC * fps)) {
+      if (keyframes.length && keyframes[keyframes.length - 1].target.s > 1) push({ frame: start, target: OVERVIEW, durationInFrames: Math.round(0.8 * fps) });
+      return;
+    }
+    push({ frame: start, target, durationInFrames: Math.round(0.8 * fps) });
+    const end = start + Math.round(holdSec * fps);
+    // outro zoom logo em seguida: desliza direto, sem afastar e aproximar de novo
+    if (end < nextStart && !(nextZooms && nextStart - end < 1.5 * fps)) push({ frame: end, target: OVERVIEW, durationInFrames: Math.round(0.8 * fps) });
   });
   return keyframes;
 }
@@ -148,10 +160,10 @@ const BadgeIcon: React.FC<{ action: TelemetryAction; frame: number }> = ({ actio
 };
 
 /**
- * Zoom automatico estilo "Screen Studio": segue os eventos de telemetria (boundingBox reais),
- * anima scale/translate com spring() e desenha borda pulsante + badge nos eventos de prova.
+ * Tela cheia por padrao. So aproxima quando a gravacao mediu que o elemento nao da para ler
+ * (letra miuda, icone pequeno). Os eventos de prova ganham borda + badge sem mexer na camera.
  */
-export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, viewportWidth, viewportHeight, width, height, holdSec = 2.2, children }) => {
+export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, urlTimeline = [], viewportWidth, viewportHeight, width, height, holdSec = 3, children }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const keyframes = useMemo(() => buildKeyframes(telemetry, fps, viewportWidth, viewportHeight, holdSec), [telemetry, fps, viewportWidth, viewportHeight, holdSec]);
@@ -161,7 +173,8 @@ export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, viewportWidth
 
   const proofs = telemetry.filter((e) => e.box && PROOF_ACTIONS.includes(e.action)).sort((a, b) => a.timeSec - b.timeSec);
   const t = frame / fps;
-  const pulse = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * 1.3);
+  // o destaque some quando a tela muda: proximo evento ou troca de pagina
+  const changes = [...telemetry.map((e) => e.timeSec), ...urlTimeline.map((u) => u.timeSec)];
 
   return (
     <div style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
@@ -170,10 +183,9 @@ export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, viewportWidth
       </div>
       {proofs.map((ev, i) => {
         const box = ev.box!;
-        const next = proofs[i + 1];
-        const end = Math.min(ev.timeSec + holdSec + 0.3, next ? next.timeSec : Infinity);
-        if (t < ev.timeSec - 0.05 || t > end + 0.35) return null;
-        const opacity = Math.min(interpolate(t, [ev.timeSec, ev.timeSec + 0.2], [0, 1], CLAMP), interpolate(t, [end, end + 0.3], [1, 0], CLAMP));
+        const end = Math.min(ev.timeSec + holdSec + 1, ...changes.filter((c) => c > ev.timeSec + 0.01));
+        if (t < ev.timeSec - 0.05 || t > end) return null;
+        const opacity = Math.min(interpolate(t, [ev.timeSec, ev.timeSec + 0.2], [0, 1], CLAMP), interpolate(t, [end - 0.2, end], [1, 0], CLAMP));
         const color = ACTION_COLORS[ev.action] ?? THEME.indigo;
         const pad = 7;
         const left = tx + s * box.x * k - pad;
@@ -202,7 +214,7 @@ export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, viewportWidth
                 height: h,
                 borderRadius: 12,
                 border: `3px solid ${color}`,
-                boxShadow: `0 0 0 ${3 + pulse * 6}px ${color}2E, 0 0 ${20 + pulse * 22}px ${color}88`,
+                boxShadow: `0 0 0 5px ${color}2E, 0 0 28px ${color}77`,
                 opacity,
                 pointerEvents: "none",
               }}

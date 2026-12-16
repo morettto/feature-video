@@ -327,6 +327,8 @@ def load_storyboard(path: Path) -> dict[str, Any]:
         if sid in seen:
             raise SystemExit(f"[tts] ERRO: id de cena duplicado '{sid}'.")
         seen.add(sid)
+        # "|" marca onde a tela precisa chegar antes da fala seguir (usado so pelo sync): nunca e falado
+        scene["narration"] = str(scene.get("narration", "")).replace("|", " ")
         if not str(scene.get("narration", "")).strip():
             raise SystemExit(f"[tts] ERRO: a cena '{sid}' esta sem narracao.")
     voice = str(data.get("voice") or DEFAULT_VOICE)

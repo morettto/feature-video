@@ -15,9 +15,18 @@ Config.setOverwriteOutput(true);
 Config.setPixelFormat("yuv420p");
 // Quantas abas do navegador renderizam ao mesmo tempo (padrao do Remotion: metade das CPUs).
 if (process.env.FV_RENDER_CONCURRENCY) Config.setConcurrency(Number(process.env.FV_RENDER_CONCURRENCY));
-// Raster por software do proprio Chrome. Medido: mesma velocidade que a GPU (GTX 1660 Super) e quadros
-// identicos bit a bit; sem isso, PC sem GPU utilizavel cai no SwiftShader, 2,7x a 4,5x mais lento.
-Config.setChromiumFlags({ "disable-gpu": true });
+// Raster por software do proprio Chrome (mesma velocidade da GPU, quadros identicos em qualquer PC) e UM bloco
+// por camada. Por padrao o Chrome monta o quadro com varios blocos; em algumas maquinas eles chegavam trocados
+// ou vazios por 1-2 quadros e o video "piscava". Custo medido do bloco unico: 0 a 15% do render.
+Config.setChromiumFlags({
+  "disable-gpu": true,
+  "default-tile-width": "2048",
+  "default-tile-height": "2048",
+  "max-untiled-layer-width": "2048",
+  "max-untiled-layer-height": "2048",
+});
+// O `run render` confere todos os quadros (check_render.ts) e liga isto sozinho se algum ainda piscar.
+if (process.env.FV_RENDER_SAFE === "1") Config.setConcurrency(2);
 // Clipes longos + legendas: da folga para o carregamento de video/fonte em maquinas lentas.
 Config.setDelayRenderTimeoutInMilliseconds(120_000);
 

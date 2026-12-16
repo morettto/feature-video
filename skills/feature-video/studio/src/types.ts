@@ -29,7 +29,7 @@ export interface StoryboardScene {
   title: string;
   /** Vincula a cena a um item do Checklist HUD (acceptanceCriteria[].id). */
   criterionId?: string;
-  /** Texto falado em pt-BR natural (sem ler URLs, simbolos ou codigo). */
+  /** Texto falado em pt-BR natural. Em cenas demo, "|" separa os trechos: cada um espera o rec.beat() correspondente. */
   narration: string;
   /** Acoes que o Playwright executara nesta cena. */
   uiStepsDescription?: string;
@@ -113,14 +113,14 @@ export interface BoundingBox {
 }
 
 export interface TelemetryEvent {
-  /** Segundos desde o inicio da gravacao da cena (no manifest: ja ajustado ao playbackRate). */
+  /** Segundos desde o inicio da gravacao da cena (no manifest: ja no tempo da cena). */
   timeSec: number;
   action: TelemetryAction;
   /** Texto curto para o badge (ex.: "Validacao de CPF", "Campo condicional exibido"). */
   label: string;
   /** Coordenadas no viewport 1280x720 (deviceScaleFactor 1 = pixels do video). */
   box: BoundingBox | null;
-  /** Padrao 1.35 para erros/toasts/campos pequenos, 1.0 para visao geral. */
+  /** Calculado na gravacao: 1 quando da para ler sem zoom; maior so para letra miuda ou icone pequeno. */
   zoomScale?: number;
   /** Print da tela no momento da prova (tmp/raw/<arquivo>), usado em out/prints. */
   shot?: string;
@@ -139,6 +139,8 @@ export interface SceneRecordingMeta {
   /** Duracao de parede da cena, medida no Node. */
   recordedSec: number;
   urlTimeline: UrlMark[];
+  /** Instantes (s) de cada rec.beat(): onde comeca cada trecho da fala depois do primeiro. */
+  beats?: number[];
   viewport: { width: number; height: number };
 }
 
@@ -157,6 +159,25 @@ export const PROOF_ACTIONS: readonly TelemetryAction[] = [
 /* Manifesto de render (src/manifest.json)                             */
 /* ------------------------------------------------------------------ */
 
+/** Instante da cena final (out) em que a tela mostra o segundo `src` da gravacao. */
+export interface TimePoint {
+  out: number;
+  src: number;
+}
+
+export interface AudioSegment {
+  atSec: number;
+  fromSec: number;
+  toSec: number;
+}
+
+/** Segundo da gravacao exibido no segundo `outSec` da cena. */
+export function sourceTimeAt(map: TimePoint[], outSec: number): number {
+  let src = map[0]?.src ?? 0;
+  for (let i = 0; i + 1 < map.length; i += 2) if (outSec >= map[i].out) src = Math.min(map[i].src + (outSec - map[i].out), map[i + 1].src);
+  return src;
+}
+
 export interface ManifestScene {
   id: string;
   type: SceneType;
@@ -169,10 +190,13 @@ export interface ManifestScene {
   /** Ex.: "assets/clips/ca-01.mp4". Apenas cenas "demo". */
   videoPublicPath?: string;
   videoDurationSec?: number;
-  playbackRate?: number;
+  /** Pares inicio/fim: entre eles o app roda em velocidade real; fora deles a tela fica parada. */
+  timeMap?: TimePoint[];
+  /** Trechos do MP3 e quando cada um toca na cena. */
+  audioSegments?: AudioSegment[];
   words: WordTiming[];
   telemetry: TelemetryEvent[];
-  /** URLs visitadas (tempo ja ajustado ao playbackRate) para a barra do navegador. */
+  /** URLs visitadas (tempo ja ajustado a cena) para a barra do navegador. */
   urlTimeline?: UrlMark[];
   /** Didatica: o que observar nesta cena. */
   lookFor?: string;
