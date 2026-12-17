@@ -68,7 +68,8 @@ Leia **só** os arquivos de tela necessários para escrever os seletores (rotas,
 **`.feature-video-studio/tmp/storyboard.json`**, no formato de `references/storyboard-schema.md`:
 - Cenas `intro` → uma ou mais `demo` por critério (com `criterionId`) → `outro`. Ids viram nomes de arquivo (`intro`, `ca-01`, `ca-02b`, `outro`).
 - Narração natural em pt-BR, 10 a 25 palavras por cena, sem ler código, URLs ou símbolos. A primeira cena de cada critério apresenta o critério.
-- **Fala amarrada à tela:** em toda cena demo, separe a narração em trechos com `|`, um por momento da tela, sempre depois de pontuação. Cada `|` corresponde a um `await rec.beat()` na gravação, na mesma ordem: o trecho só começa quando a tela chega ali. Ex.: `"Primeiro, tentamos finalizar o pedido sem informar o CPF: | o sistema bloqueia, com o alerta em vermelho."`. O trecho de uma ação longa (preencher formulário, calcular) precisa de fala à altura.
+- **Fala amarrada à tela:** em toda cena demo, separe a narração em trechos com `|`, um por momento da tela, sempre depois de pontuação. Cada `|` corresponde a um `await rec.beat()` na gravação, na mesma ordem: o trecho só começa quando a tela chega ali. Ex.: `"Primeiro, tentamos finalizar o pedido sem informar o CPF: | o sistema bloqueia, com o alerta em vermelho."`. O trecho de uma ação longa (preencher formulário, calcular) precisa de fala à altura: conte ~2,5 palavras por segundo de tela (digitar 25 letras leva ~2s). Fala curta sobre ação longa vira silêncio.
+- **Fale como quem apresenta, enquanto faz:** "agora eu abro a opção Destinatário, | troco a inscrição | e salvo.", não "Pela opção Destinatário, informa-se a inscrição.". O trecho que anuncia um clique tem o `rec.beat()` ANTES do `humanClick`; nunca descreva como futuro algo que já está na tela.
 - Toda cena demo com `lookFor` curto ("o alerta vermelho abaixo do e-mail"). `changesSummary`: 2 a 5 itens do diff. Cor clara no app (tema/CSS)? Preencha `brand: { "name", "accent" }`.
 
 **Assim que salvar o storyboard, comece a narração em segundo plano**: `node .feature-video-studio/scripts/fv.mjs run tts` (não espere). A voz é a etapa mais longa em PC sem placa de vídeo e só depende do roteiro: ela anda enquanto você escreve o script de gravação. O `run all` espera essa narração terminar e reaproveita tudo, sem gerar duas vezes. Se você mudar uma fala depois, só ela é refeita.
@@ -120,7 +121,6 @@ async function main(): Promise<void> {
       await rec.assertVisible(ok, { hasText: "confirmado" });
       await rec.beat();
       await rec.markEvent(ok, "success_shown", "Pedido confirmado");
-      await rec.pause(700);
     });
   } finally {
     await rec.close();
@@ -133,7 +133,7 @@ main().catch((err) => { console.error(err); process.exit(1); });
 Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`loading_end`, `success_shown`, `highlight`. Cada critério precisa de pelo menos um evento de prova com elemento visível (vira destaque no vídeo e print). Para gravar o Passo 4, não é preciso mexer em `src/` nem ler outras skills.
 
 **Ritmo e câmera (já automáticos, não mexa):**
-- O app aparece em velocidade real. Se a fala é mais longa, a tela espera parada no resultado; se a ação é mais longa, a fala espera.
+- Mouse, clique e digitação têm ritmo de gente. Tela parada (espera, servidor respondendo) é encurtada sozinha, então não use `rec.pause()` nem `holdMs` para "dar tempo": se a fala precisar, a tela espera no resultado que ela descreve.
 - **Zoom só quando não dá para ler:** o gravador mede a letra e o tamanho do elemento e só aproxima letra miúda (< 11px) ou ícone pequeno sem texto. Não passe `zoomScale`; `1` desliga o zoom naquele evento.
 - Carregamento de página (tela branca, esqueleto) sai sozinho do vídeo. Navegue e aja sempre pelos métodos do `rec`.
 - Preparação que não interessa a quem assiste (encher o carrinho, recriar dados, devolver cenário, cálculo demorado), inclusive logo depois do `goto`: `await rec.offCamera(async () => { ... })`. Não narre o que está fora do vídeo.

@@ -115,7 +115,7 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 1. **Roteiro:** o agente lê o `git diff`, cruza com os critérios de aceite e escreve `storyboard.json`, com capítulos, narração, "o que observar" e a cor da marca.
 2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o motor do seu hardware fala cada cena localmente, o Whisper confere a fala e mede o tempo de cada palavra da legenda.
 3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, captura a tela em 1920x1080 direto do Chromium e registra a posição exata de cada elemento. Roda ao mesmo tempo que a narração.
-4. **Sincronização:** cada trecho da fala começa só quando a tela chega naquele ponto. O app aparece sempre em velocidade real; se a fala for mais longa, a tela espera parada no resultado.
+4. **Sincronização:** cada trecho da fala começa só quando a tela chega naquele ponto. O app aparece sempre em velocidade real, com mouse em ritmo de gente e sem esperas mortas; se a fala for mais longa, a tela espera no resultado que ela descreve.
 5. **Render:** o Remotion monta abertura → capítulos → encerramento, com destaque no elemento (zoom só em letra miúda ou ícone pequeno), checklist ✅, legendas e transições. Todos os quadros são conferidos: se algum piscar, o vídeo é refeito em modo seguro.
 
 ## Requisitos

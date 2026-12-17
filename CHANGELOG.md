@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.3.0
+
+Ritmo de pessoa apresentando, a partir de um vídeo real de 10 critérios (4min41) em que cerca de metade do tempo era silêncio.
+
+- **Fim dos silêncios longos.** Tela parada (esperas, servidor respondendo) é encurtada na gravação; a tela só espera quando a fala precisa. As pausas do próprio áudio nas emendas também são aparadas. O `sync` avisa a partir de 2,5s sem fala (antes, 5s).
+- **A voz não é mais cortada no meio da palavra.** A emenda entre trechos usava o tempo estimado pelo reconhecimento de fala; agora procura a pausa real no áudio.
+- **Mouse natural.** A duração depende da distância (0,28 a 0,65s), com aceleração e curva de mão; o clique sai logo que o mouse chega.
+- **Fala junto com a ação.** O trecho que tem um clique termina junto com ele. Quando a fala é mais longa, a tela espera no resultado que ela descreve, e não depois que o próximo já apareceu.
+- A tela não congela mais no meio do círculo do clique.
+- Cartão de capítulo mais curto (1,8s), com a narração entrando antes de ele sair.
+
+**Ao atualizar:** regrave as cenas (`run record`) para ganhar o novo ritmo. A opção `moveSteps` do `SceneRecorder` virou `moveMs`, e `smoothMoveTo` aceita `durationMs` no lugar de `steps`/`stepDelayMs`.
+
 ## 3.2.0
 
 Correções a partir de um vídeo real de 12 critérios (3min22) que saiu piscando, com zoom sem motivo e com a fala à frente da tela.

@@ -24,11 +24,13 @@ A narração de cada cena demo é dividida em trechos por `|`, e a gravação ma
 
 | Situação | O que acontece |
 |---|---|
-| Velocidade do app | sempre real (1x), nunca acelerada |
-| Início de um trecho | 0,15s depois que a tela chega no `rec.beat()` dele |
-| Fala mais longa que a ação | a tela espera parada no resultado até o trecho acabar |
-| Ação mais longa que a fala | a fala seguinte espera a tela (aviso acima de 5s sem fala) |
-| Fim da cena | 0,9s depois da última palavra |
+| Velocidade do app | sempre real (1x), nunca acelerada; tela parada por mais de 0,45s é encurtada |
+| Mouse | 0,28 a 0,65s por movimento, conforme a distância; clica 0,14s depois de chegar |
+| Início de um trecho | 0,15s depois que a tela chega no `rec.beat()` dele; se há clique no trecho, a fala termina junto com o clique |
+| Emenda entre trechos | sempre numa pausa real da voz (medida no áudio), com o excesso de silêncio aparado |
+| Fala mais longa que a ação | a tela espera 0,5s depois da prova do trecho (ou no fim dele, se não há prova) |
+| Ação mais longa que a fala | a fala seguinte espera a tela (aviso acima de 2,5s sem fala) |
+| Fim da cena | 0,5s depois da última palavra |
 | Transição entre cenas | 12 frames (0,4s); entre cenas demo a moldura do navegador fica firme |
 
 **Onde pôr o `rec.beat()`:**

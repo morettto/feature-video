@@ -54,6 +54,11 @@ export const DEFAULT_CONTEXT_OPTIONS: BrowserContextOptions = {
   bypassCSP: true, // o cursor visual injeta <style>; CSP restritiva bloquearia
 };
 
+/** Tela parada por mais que isso (s) e encurtada no video (pisca do cursor de texto: 0,5s, fica). */
+const IDLE_KEEP_SEC = 0.45;
+/** Duracao do circulo do clique (animacao __fv_ripple). */
+const RIPPLE_MS = 700;
+
 /** Letra (px de layout) que ainda se le em tela cheia no video. Abaixo disso a camera aproxima. */
 const READABLE_PX = 11;
 /** Tamanho que a letra miuda passa a ter com o zoom, e o limite da aproximacao. */
@@ -94,7 +99,8 @@ const TEXT_PX = inPage(String.raw`
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
-const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+/** Perfil de jerk minimo (Flash & Hogan): o jeito como a mao humana acelera e freia num alvo. */
+const minimumJerk = (t: number) => t * t * t * (10 - 15 * t + 6 * t * t);
 
 /* ------------------------------------------------------------------ */
 /* Cursor visual + click ripple (injetado em toda pagina)              */
@@ -260,8 +266,8 @@ export interface SceneRecorderOptions {
   launchOptions?: LaunchOptions;
   /** Mesclado ao contexto padrao (ex.: storageState de login, colorScheme, timezoneId). */
   contextOptions?: BrowserContextOptions;
-  /** Passos do movimento suave do mouse (padrao 36, ~0,7s: da para acompanhar o cursor). */
-  moveSteps?: number;
+  /** Duracao fixa (ms) do movimento do mouse. Padrao: pela distancia, 280 a 650 ms, como uma pessoa. */
+  moveMs?: number;
 }
 
 export interface SceneResult {
@@ -276,7 +282,7 @@ export interface MarkEventOptions {
   /** Usa o boundingBox de outro elemento (ex.: o formulario quando o campo some). */
   boxFrom?: Locator;
   timeoutMs?: number;
-  /** Tempo de leitura apos o evento (padrao 1600ms). */
+  /** Tempo na tela apos o evento (padrao 700ms). A leitura vem da fala: o sync segura a tela enquanto ela dura. */
   holdMs?: number;
   /** Rola o elemento para dentro da tela se estiver fora (padrao true). */
   scrollIntoView?: boolean;
@@ -300,7 +306,7 @@ class Screencast {
     cdp.on("Page.screencastFrame", (f) => {
       const file = path.join(this.dir, `${String(this.frames.length).padStart(6, "0")}.jpg`);
       this.frames.push({ file, t: f.metadata.timestamp ?? Date.now() / 1000 });
-      this.writes.push(fs.promises.writeFile(file, Buffer.from(f.data, "base64")));
+        this.writes.push(fs.promises.writeFile(file, Buffer.from(f.data, "base64")));
       cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
     });
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, maxWidth: CAPTURE.width, maxHeight: CAPTURE.height, everyNthFrame: 1 });
@@ -337,6 +343,23 @@ class Screencast {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 
+  /**
+   * Trechos parados (nenhum quadro novo: esperas, pausas, servidor respondendo) acima de `keepSec`, em
+   * segundos da gravacao. Saem do video: parado e parado, nada some, e a cena fica no ritmo de quem
+   * apresenta. Onde a fala precisa de tempo, o sync volta a segurar a tela.
+   */
+  idleCuts(t0Sec: number, endSec: number, keepSec: number): { from: number; to: number }[] {
+    const times = this.frames.map((f) => f.t).sort((a, b) => a - b);
+    times.push(endSec);
+    const cuts: { from: number; to: number }[] = [];
+    for (let i = 0; i + 1 < times.length; i++) {
+      const from = times[i] - t0Sec + keepSec;
+      const to = times[i + 1] - t0Sec;
+      if (to - from > 0.05) cuts.push({ from, to });
+    }
+    return cuts;
+  }
+
   discard(): void {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
@@ -358,6 +381,7 @@ export class SceneRecorder {
   private navDone: Promise<void> = Promise.resolve();
   private offCam = false;
   private mouse = { x: 640, y: 420 };
+  private lastClickAt = 0;
   private cast: Screencast | null = null;
   private readonly opts: SceneRecorderOptions;
 
@@ -484,7 +508,18 @@ export class SceneRecorder {
    */
   async beat(): Promise<void> {
     await this.settled();
+    await this.rippleDone();
     this.beats.push(this.elapsed());
+  }
+
+  /**
+   * Espera o circulo do ultimo clique sumir (650 ms). O sync pode segurar a imagem no ponto do beat
+   * enquanto a fala termina: segurar no meio do circulo parece travamento. Nao espera mais que isso para
+   * nao perder estados rapidos (carregamento).
+   */
+  private async rippleDone(): Promise<void> {
+    const left = this.lastClickAt + RIPPLE_MS - Date.now();
+    if (left > 0) await sleep(left);
   }
 
   /** Faz algo que nao interessa ao espectador (preparar dados, espera longa) sem aparecer no video. */
@@ -557,8 +592,11 @@ export class SceneRecorder {
     await locator.scrollIntoViewIfNeeded().catch(() => undefined);
   }
 
-  /** Rola o elemento para o centro (suave) e move o mouse ate ele com easing, devagar o bastante para ser seguido. */
-  async smoothMoveTo(locator: Locator, opts: { steps?: number; stepDelayMs?: number } = {}): Promise<BoundingBox> {
+  /**
+   * Rola o elemento para o centro (suave) e leva o mouse ate ele como uma pessoa: rapido no caminho,
+   * freando no alvo. A duracao cresce com a distancia (lei de Fitts): ~0,3s perto, ~0,65s de um canto ao outro.
+   */
+  async smoothMoveTo(locator: Locator, opts: { durationMs?: number } = {}): Promise<BoundingBox> {
     const page = this.requirePage();
     await this.settled();
     await locator.waitFor({ state: "visible" });
@@ -567,11 +605,21 @@ export class SceneRecorder {
     if (!box) throw new Error(`[${this.sceneId}] elemento sem boundingBox (invisivel?): ${String(locator)}`);
     const target = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     const from = { ...this.mouse };
-    const steps = Math.max(1, opts.steps ?? this.opts.moveSteps ?? 36);
-    for (let i = 1; i <= steps; i++) {
-      const t = easeInOutCubic(i / steps);
-      await page.mouse.move(from.x + (target.x - from.x) * t, from.y + (target.y - from.y) * t);
-      await sleep(opts.stepDelayMs ?? 16);
+    const dist = Math.hypot(target.x - from.x, target.y - from.y);
+    const fitts = 230 + 110 * Math.log2(1 + dist / Math.max(12, Math.min(box.width, box.height)));
+    const durationMs = opts.durationMs ?? this.opts.moveMs ?? Math.min(650, Math.max(280, fitts));
+    // leve curva, como a mao (nunca uma reta perfeita)
+    const bend = Math.min(40, dist * 0.08);
+    const nx = dist ? -(target.y - from.y) / dist : 0;
+    const ny = dist ? (target.x - from.x) / dist : 0;
+    const t0 = Date.now();
+    for (;;) {
+      const p = Math.min(1, (Date.now() - t0) / durationMs);
+      const t = minimumJerk(p);
+      const arc = Math.sin(Math.PI * t) * bend;
+      await page.mouse.move(from.x + (target.x - from.x) * t + nx * arc, from.y + (target.y - from.y) * t + ny * arc);
+      if (p >= 1) break;
+      await sleep(12);
     }
     this.mouse = target;
     return box;
@@ -581,9 +629,10 @@ export class SceneRecorder {
   async humanClick(locator: Locator, label: string, action: TelemetryAction = "click", opts: { zoomScale?: number; force?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
     const event = this.record(action, label, box, await this.zoomFor(locator, box, opts.zoomScale));
-    await sleep(350);
-    await locator.click({ delay: 90, force: opts.force });
-    await sleep(900);
+    await sleep(140); // mira e clica, sem pose
+    this.lastClickAt = Date.now();
+    await locator.click({ delay: 70, force: opts.force });
+    await sleep(500); // a tela reage; parado sai do video sozinho
     return event;
   }
 
@@ -591,13 +640,14 @@ export class SceneRecorder {
   async humanType(locator: Locator, text: string, label: string, opts: { zoomScale?: number; delayMs?: number; clear?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
     const event = this.record("type", label, box, await this.zoomFor(locator, box, opts.zoomScale));
+    this.lastClickAt = Date.now();
     await locator.click({ delay: 50 });
     if (opts.clear !== false) {
       const current = await locator.inputValue().catch(() => "");
       if (current) await locator.fill("");
     }
     await locator.pressSequentially(text, { delay: opts.delayMs ?? 70 });
-    await sleep(600);
+    await sleep(300);
     return event;
   }
 
@@ -605,9 +655,10 @@ export class SceneRecorder {
   async humanSelect(locator: Locator, value: string | { label: string }, label: string, opts: { zoomScale?: number } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
     const event = this.record("click", label, box, await this.zoomFor(locator, box, opts.zoomScale));
-    await sleep(350);
+    await sleep(140);
+    this.lastClickAt = Date.now();
     await locator.selectOption(value);
-    await sleep(900);
+    await sleep(500);
     return event;
   }
 
@@ -624,7 +675,7 @@ export class SceneRecorder {
   /**
    * Marca um momento-chave (erro, sucesso, campo condicional, loading...).
    * Aguarda o elemento ficar visivel (ou sumir, em field_disappeared), captura o boundingBox,
-   * registra a telemetria e segura 1,6s para o espectador ler. O zoom e decidido pela legibilidade do elemento.
+   * registra a telemetria e segura 0,7s (a fala do trecho segura a tela o quanto precisar). O zoom e decidido pela legibilidade do elemento.
    */
   async markEvent(
     locatorOrNull: Locator | null,
@@ -648,7 +699,7 @@ export class SceneRecorder {
     }
     if (opts.boxFrom) box = (await safeBox(opts.boxFrom)) ?? box;
     const event = this.record(action, label, box, action === "field_disappeared" ? 1 : await this.zoomFor(opts.boxFrom ?? locatorOrNull, box, zoomScale));
-    const hold = opts.holdMs ?? (action === "loading_start" ? 600 : 1600);
+    const hold = opts.holdMs ?? (action === "loading_start" ? 300 : 700);
     if (PROOF_ACTIONS.includes(action) && opts.print !== false && this.page && !this.offCam) {
       // Print da prova (vira imagem anotada em out/prints): tirado depois que a tela assentou.
       await sleep(Math.min(250, hold));
@@ -725,9 +776,10 @@ export class SceneRecorder {
     if (!this.cast) throw new Error(`[${this.sceneId}] a cena nao esta gravando (use startScene()).`);
     await this.settled();
     await sleep(400);
-    const recordedSec = this.toVideo(this.elapsed());
     const endEpoch = Date.now() / 1000;
     await this.cast.stop();
+    this.cuts.push(...this.cast.idleCuts(this.startTime / 1000, endEpoch, IDLE_KEEP_SEC));
+    const recordedSec = this.toVideo(endEpoch - this.startTime / 1000);
     await p.close();
     await ctx.close();
     const videoPath = path.join(this.rawDir, `${this.sceneId}.mp4`);

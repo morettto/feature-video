@@ -302,7 +302,7 @@ export const THEME = {
 } as const;
 
 /** Duracao (s) do cartao de capitulo no inicio de cada criterio; o video do app comeca depois dele. */
-export const CHAPTER_SEC = 2.2;
+export const CHAPTER_SEC = 1.8;
 
 /** Cor com transparencia (funciona com hex ou qualquer cor CSS). */
 export const tint = (color: string, alpha: number): string => `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;

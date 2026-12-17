@@ -29,7 +29,7 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 | `uiStepsDescription` | string? | O que o Playwright vai fazer na cena. Serve de guia para escrever o `tmp/record_feature.ts`. |
 | `lookFor` | string? | **Didática (recomendado em toda cena demo).** O que o espectador deve observar, em até ~8 palavras: `"o alerta vermelho abaixo do e-mail"`. Aparece no cartão de capítulo e como selo "Observe" durante a cena. |
 
-**Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (2,2 s) com o texto do critério e o `lookFor`. O cartão é lido em silêncio; o app e a narração começam juntos quando ele sai. Para desligar: `run sync -- --no-chapters`.
+**Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (1,8 s) com o texto do critério e o `lookFor`. A narração entra 0,9 s antes de ele sair, como quem já vai falando. Para desligar: `run sync -- --no-chapters`.
 
 **Validações automáticas do `run sync`:** ids únicos, `type` válido, `criterionId` existente, todo critério coberto por pelo menos uma cena `demo` e um `rec.beat()` para cada `|` da narração (senão o sync falha), aviso se a primeira cena não for `intro` ou a última não for `outro`.
 

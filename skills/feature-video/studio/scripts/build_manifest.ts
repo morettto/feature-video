@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { serializeSrt, type Caption } from "@remotion/captions";
 import { mediaBinary } from "./media";
-import { buildTimeline, outputTime, phraseCuts, retimeWords, splitNarration } from "./timeline";
+import { buildTimeline, envelope, outputTime, phraseCuts, retimeWords, splitNarration } from "./timeline";
 import {
   CHAPTER_SEC,
   chunkWords,
@@ -44,8 +44,8 @@ const SRT_PATH = path.join(STUDIO_ROOT, "out", "feature-demo.srt");
 const FPS = 30;
 const BREATHING_SEC = 0.45;
 const TRANSITION_FRAMES = 12;
-/** Tela sem fala por mais que isso (s) num trecho: cansa; o sync avisa. */
-const MAX_SILENCE_SEC = 5;
+/** Tela sem fala por mais que isso (s) num trecho: parece travado; o sync avisa. */
+const MAX_SILENCE_SEC = 2.5;
 /** Mantem um respiro antes do instante em que a pagina ficou pronta. */
 const TRIM_LEAD_SEC = 0.15;
 
@@ -117,6 +117,17 @@ function convertToCfr(sceneId: string, webm: string, mp4: string, trimSec: numbe
   run(mediaBinary("ffmpeg"), ffArgs);
   fs.mkdirSync(CONVERT_CACHE_DIR, { recursive: true });
   fs.writeFileSync(cacheFile, signature);
+}
+
+/** Energia do MP3 (mono 16 kHz) para cortar a fala nas pausas reais da voz. (O FFmpeg do Remotion so tem WAV.) */
+function audioEnvelope(file: string): Float32Array {
+  const res = spawnSync(mediaBinary("ffmpeg"), ["-v", "error", "-i", file, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "-"], { maxBuffer: 512 * 1024 * 1024 });
+  const buf = res.stdout as Buffer | null;
+  const data = buf ? buf.indexOf("data") : -1;
+  if (res.status !== 0 || !buf || data < 0) fail(`nao consegui ler o audio ${rel(file)} para achar as pausas da fala`);
+  const pcm = new Float32Array(Math.floor((buf!.length - data - 8) / 2));
+  for (let i = 0; i < pcm.length; i++) pcm[i] = buf!.readInt16LE(data + 8 + i * 2) / 32768;
+  return envelope(pcm, 16000);
 }
 
 function validateStoryboard(sb: Storyboard): void {
@@ -239,7 +250,10 @@ function main(): void {
       phrases.slice(0, -1).forEach((p) => {
         if (!/[.,:;!?…]$/.test(p)) warn(`${sb.id}: o trecho "...${p.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto, senao a frase e cortada no meio`);
       });
-      const tl = buildTimeline({ videoSec: videoDurationSec, beats, cuts: phraseCuts(phrases, audio.words), audioSec: audioDurationSec, leadSec: lead });
+      const clicks = telemetry.filter((e) => e.action === "click").map((e) => Math.max(0, e.timeSec - trimSec));
+      const cuts = phrases.length > 1 ? phraseCuts(phrases, audio.words, audioEnvelope(mp3Src)) : [];
+      const proofTimes = telemetry.filter((e) => PROOF_ACTIONS.includes(e.action)).map((e) => Math.max(0, e.timeSec - trimSec));
+      const tl = buildTimeline({ videoSec: videoDurationSec, beats, cuts, audioSec: audioDurationSec, leadSec: lead, clicks, proofs: proofTimes });
       tl.silences.forEach((sec, k) => {
         if (sec > MAX_SILENCE_SEC) warn(`${sb.id}: ${sec.toFixed(1)}s de tela sem fala depois de "${phrases[k].slice(0, 40)}...": fale mais nesse trecho ou use rec.offCamera() no que nao interessa`);
       });
