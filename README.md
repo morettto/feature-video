@@ -23,7 +23,7 @@ Homologação, PR, demo para o cliente, evidência para o QA: todo mundo quer **
 | 🗣️ **Sua voz** | Grave 30 segundos no navegador e todos os vídeos passam a falar com a sua voz, sempre a mesma. Clonagem local e leve, nada sai do seu computador. |
 | 📸 **Prints de evidência** | Além do vídeo, uma imagem por critério comprovado, com o critério, a descrição e o elemento destacado, mais uma galeria e um Markdown para colar no PR. |
 | 🎨 **Sua marca** | A cor e o nome do produto pintam o vídeo inteiro. |
-| ⚡ **Rápido** | `go` prepara tudo; `run all` narra e grava ao mesmo tempo, sincroniza e renderiza em Full HD (e sobe o app local sozinho se ele estiver parado). |
+| ⚡ **Rápido** | `go` prepara tudo; `run all` narra na sua voz enquanto grava as cenas em paralelo (até 4 navegadores), renderiza em Full HD com FFmpeg (≈5× mais rápido que o render por navegador) e sobe o app local sozinho se ele estiver parado. |
 | 💸 **Grátis** | edge-tts, Playwright, Remotion, OmniVoice, Pocket TTS e Whisper. Sem cartão, sem chave de API, sem login. |
 
 ## Instalar
@@ -115,8 +115,8 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 1. **Roteiro:** o agente lê o `git diff`, cruza com os critérios de aceite e escreve `storyboard.json`, com capítulos, narração, "o que observar" e a cor da marca.
 2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o motor do seu hardware fala cada cena localmente, o Whisper confere a fala e mede o tempo de cada palavra da legenda.
 3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, captura a tela em 1920x1080 direto do Chromium e registra a posição exata de cada elemento. Roda ao mesmo tempo que a narração.
-4. **Sincronização:** cada trecho da fala começa só quando a tela chega naquele ponto. O app aparece sempre em velocidade real, com mouse em ritmo de gente e sem esperas mortas; se a fala for mais longa, a tela espera no resultado que ela descreve.
-5. **Render:** o Remotion monta abertura → capítulos → encerramento, com destaque no elemento (tela sempre cheia, sem zoom), checklist ✅, legendas e cortes secos entre cenas. Todos os quadros são conferidos: se algum piscar, o vídeo é refeito em modo seguro.
+4. **Sincronização:** cada trecho da fala começa só quando a tela chega naquele ponto. O app aparece sempre em velocidade real, com mouse em ritmo de gente e sem esperas mortas; se a fala for mais longa, a tela espera no resultado que ela descreve. Depois que a gravação já sai em H.264 30fps, o sync copia o clipe sem reencodar.
+5. **Render:** o estúdio compõe cada cena demo com FFmpeg (vídeo + uma camada PNG por estado com moldura, checklist, destaque e legendas), em paralelo, e usa o Remotion só para abertura/encerramento; sem FFmpeg completo no sistema, cai no Remotion. Tela sempre cheia (sem zoom), checklist ✅ e cortes secos. Todos os quadros são conferidos: se algum piscar, o vídeo é refeito em modo seguro.
 
 ## Requisitos
 

@@ -31,7 +31,7 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 
 **Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (1,8 s) com o texto do critério e o `lookFor`. A narração entra 0,9 s antes de ele sair, como quem já vai falando. Para desligar: `run sync -- --no-chapters`.
 
-**Validações automáticas:** o `run tts`/`run all` recusa o storyboard antes de gravar (ids únicos, `type`, `criterionId`, todo critério com cena `demo`, até 30 palavras por cena, `|` e pontuação nos trechos). O `run sync` falha se faltar `rec.beat()` para algum `|`, se algum trecho ficar mais de 2s sem fala, ou se faltar evento de prova (erro/sucesso/campo/loading).
+**Validações automáticas:** o `run tts`/`run all` recusa o storyboard antes de gravar (ids únicos, `type`, `criterionId`, todo critério com cena `demo`, até 30 palavras por cena, `|` e pontuação nos trechos). O `run sync` falha (e lista TODOS os problemas de uma vez) se faltar `rec.beat()` para algum `|`, se algum trecho ficar mais de 2s sem fala, ou se faltar evento de prova (erro/sucesso/campo/loading).
 
 ## Exemplo completo e comentado
 

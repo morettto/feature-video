@@ -74,7 +74,7 @@ Leia **só** os arquivos de tela necessários para escrever os seletores (rotas,
 
 **Assim que salvar o storyboard, comece a narração em segundo plano**: `node .feature-video-studio/scripts/fv.mjs run tts` (não espere). A voz é a etapa mais longa em PC sem placa de vídeo e só depende do roteiro: ela anda enquanto você escreve o script de gravação. O `run all` espera essa narração terminar e reaproveita tudo, sem gerar duas vezes. Se você mudar uma fala depois, só ela é refeita.
 
-**`.feature-video-studio/tmp/record_feature.ts`**, uma `recordScene` por cena demo, com os mesmos ids:
+**`.feature-video-studio/tmp/record_feature.ts`**, uma entrada em `recordScenes` por cena demo, com os mesmos ids (grava até 4 cenas em paralelo; use `{ page, rec }` do callback, nunca o `rec` de fora):
 
 ```ts
 import { SceneRecorder, waitForHttp } from "../scripts/playwright_helpers";
@@ -88,40 +88,40 @@ async function main(): Promise<void> {
     // Login de teste (se precisar), feito UMA vez fora da gravação:
     // await rec.loginOnce(async (page) => { await page.goto(`${APP}/login`); /* ... */ });
 
-    await rec.recordScene("ca-01", async ({ page }) => {
-      await rec.goto(`${APP}/checkout`);
-      await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "Enviar sem CPF");
-      const erro = page.getByRole("alert").filter({ hasText: "CPF" });
-      await rec.assertVisible(erro, { hasText: "CPF" }); // prova real ANTES de marcar
-      await rec.beat(); // o resultado já está na tela: começa o trecho depois do "|"
-      await rec.markEvent(erro, "error_shown", "Validação de CPF");
-    });
-
-    await rec.recordScene("ca-02", async ({ page }) => {
-      await rec.goto(`${APP}/checkout`);
-      const outro = page.getByLabel("Entregar em outro endereço");
-      await rec.humanClick(outro, "Outro endereço");
-      const campo = page.getByLabel("Endereço de entrega");
-      await rec.assertVisible(campo);
-      await rec.beat();
-      await rec.markEvent(campo, "field_appeared", "Campo condicional exibido");
-      await rec.humanType(campo, "Rua das Flores, 123", "Endereço alternativo");
-      await rec.beat(); // "desmarcando...": antes da ação que o trecho descreve
-      await rec.humanClick(outro, "Desmarcar");
-      await rec.markEvent(campo, "field_disappeared", "Campo ocultado", undefined, { boxFrom: page.locator("form") });
-    });
-
-    await rec.recordScene("ca-03", async ({ page }) => {
-      await rec.goto(`${APP}/checkout`);
-      await rec.humanType(page.getByLabel("CPF"), "123.456.789-09", "CPF válido");
-      await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "Finalizar");
-      await rec.beat();
-      await rec.markEvent(page.getByRole("progressbar"), "loading_start", "Processando");
-      const ok = page.getByRole("status").filter({ hasText: "confirmado" });
-      await rec.assertVisible(ok, { hasText: "confirmado" });
-      await rec.beat();
-      await rec.markEvent(ok, "success_shown", "Pedido confirmado");
-    });
+    await rec.recordScenes([
+      ["ca-01", async ({ page, rec }) => {
+        await rec.goto(`${APP}/checkout`);
+        await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "Enviar sem CPF");
+        const erro = page.getByRole("alert").filter({ hasText: "CPF" });
+        await rec.assertVisible(erro, { hasText: "CPF" }); // prova real ANTES de marcar
+        await rec.beat(); // o resultado já está na tela: começa o trecho depois do "|"
+        await rec.markEvent(erro, "error_shown", "Validação de CPF");
+      }],
+      ["ca-02", async ({ page, rec }) => {
+        await rec.goto(`${APP}/checkout`);
+        const outro = page.getByLabel("Entregar em outro endereço");
+        await rec.humanClick(outro, "Outro endereço");
+        const campo = page.getByLabel("Endereço de entrega");
+        await rec.assertVisible(campo);
+        await rec.beat();
+        await rec.markEvent(campo, "field_appeared", "Campo condicional exibido");
+        await rec.humanType(campo, "Rua das Flores, 123", "Endereço alternativo");
+        await rec.beat(); // "desmarcando...": antes da ação que o trecho descreve
+        await rec.humanClick(outro, "Desmarcar");
+        await rec.markEvent(campo, "field_disappeared", "Campo ocultado", undefined, { boxFrom: page.locator("form") });
+      }],
+      ["ca-03", async ({ page, rec }) => {
+        await rec.goto(`${APP}/checkout`);
+        await rec.humanType(page.getByLabel("CPF"), "123.456.789-09", "CPF válido");
+        await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "Finalizar");
+        await rec.beat();
+        await rec.markEvent(page.getByRole("progressbar"), "loading_start", "Processando");
+        const ok = page.getByRole("status").filter({ hasText: "confirmado" });
+        await rec.assertVisible(ok, { hasText: "confirmado" });
+        await rec.beat();
+        await rec.markEvent(ok, "success_shown", "Pedido confirmado");
+      }],
+    ]);
   } finally {
     await rec.close();
   }
@@ -130,7 +130,11 @@ async function main(): Promise<void> {
 main().catch((err) => { console.error(err); process.exit(1); });
 ```
 
+Cenas que dependem de dados criados por outra cena no servidor (ex.: editar o registro que a cena anterior cadastrou) são a exceção: grave-as com `rec.recordScene(id, fn)` em sequência, ou grave com `rec.recordScene(id, fn)` uma após a outra. `FV_RECORD_WORKERS=1` desliga o paralelismo.
+
 Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`loading_end`, `success_shown`, `highlight`. Cada critério precisa de pelo menos um evento de prova com elemento visível (vira destaque no vídeo e print). Para gravar o Passo 4, não é preciso mexer em `src/` nem ler outras skills.
+
+**Velocidade (já automática, não mexa):** `run tts` fala na sua voz em paralelo com a gravação (passos adaptativos 10→14→16 conferidos pelo Whisper na GPU); `run all` grava as cenas demo em até 4 navegadores ao mesmo tempo e renderiza com o render rápido (FFmpeg + camadas PNG; usa o FFmpeg completo do sistema se existir, senão cai no Remotion). Em PC com GPU NVIDIA o Whisper vai para a GPU sozinho.
 
 **Ritmo e câmera (já automáticos, não mexa):**
 - Mouse, clique e digitação têm ritmo de gente. Tela parada (espera, servidor respondendo) é encurtada sozinha, então não use `rec.pause()` nem `holdMs` para "dar tempo": se a fala precisar, a tela espera no resultado que ela descreve.
@@ -153,7 +157,8 @@ Termina a narração (se já começou no Passo 4, só espera) **e** grava ao mes
   - *sem evento de prova* ou *sem boundingBox* → corrija o script (`assertVisible` + `markEvent` no elemento real) e regrave;
   - *critérios sem cena demo* → grave-os (nunca `--allow-uncovered` na entrega).
 - Erro do `tts` com lista logo no começo: é o storyboard (mais de 30 palavras numa cena, trecho sem pontuação, critério sem cena etc.). Corrija antes de gravar.
-- Mudou só o texto: `run all` de novo (só o áudio é refeito).
+- Mudou só o texto: `run all` de novo (só o áudio da cena alterada é refeito).
+- Render rápido muito mais lento que o normal: falta FFmpeg completo no `PATH` (com `overlay`/`alphamerge`/`loop`); o `run render` cai no Remotion sozinho. Para forçar o Remotion: `FV_RENDER_ENGINE=remotion`.
 - Editou algo em `src/`: rode `run typecheck` antes.
 
 **Antes de entregar, assista por amostragem:** extraia um quadro logo depois do início de cada trecho (tempos em `out/feature-demo.srt`) e confirme que a tela já mostra o que a fala diz.

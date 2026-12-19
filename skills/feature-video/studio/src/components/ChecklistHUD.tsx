@@ -55,6 +55,7 @@ export const ChecklistHUD: React.FC<{ items: HudItem[]; opacity: number; slide: 
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const compact = items.length > 6;
+  const dense = items.length > 8;
   const done = items.filter((i) => i.status === "done").length;
   // progresso suave: cada item concluido "enche" a barra com spring
   const smoothDone = items.reduce(
@@ -100,7 +101,7 @@ export const ChecklistHUD: React.FC<{ items: HudItem[]; opacity: number; slide: 
           }}
         />
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: compact ? 4 : 8 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: dense ? 2 : compact ? 4 : 8 }}>
         {items.map((item) => {
           const active = item.status === "active";
           const isDone = item.status === "done";
@@ -110,19 +111,21 @@ export const ChecklistHUD: React.FC<{ items: HudItem[]; opacity: number; slide: 
               key={item.id}
               style={{
                 display: "flex",
-                gap: 14,
+                gap: dense ? 10 : 14,
                 alignItems: "flex-start",
-                padding: compact ? "9px 10px" : "12px 12px",
+                padding: dense ? "4px 8px" : compact ? "9px 10px" : "12px 12px",
                 borderRadius: 14,
                 background: active ? `${tint(THEME.indigo, 0.14)}` : isDone ? "rgba(16,185,129,0.06)" : "transparent",
                 border: `1px solid ${active ? tint(THEME.indigoLight, 0.35 + 0.25 * glow) : "transparent"}`,
               }}
             >
-              <StatusIcon status={item.status} since={item.framesSinceChange} />
+              <div style={{ flexShrink: 0, transform: dense ? "scale(0.7)" : undefined, transformOrigin: "top left", width: dense ? 21 : 30, height: dense ? 21 : 30 }}>
+                <StatusIcon status={item.status} since={item.framesSinceChange} />
+              </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div
                   style={{
-                    fontSize: 12.5,
+                    fontSize: dense ? 10 : 12.5,
                     fontWeight: 700,
                     letterSpacing: "0.12em",
                     textTransform: "uppercase",
@@ -134,13 +137,13 @@ export const ChecklistHUD: React.FC<{ items: HudItem[]; opacity: number; slide: 
                 </div>
                 <div
                   style={{
-                    marginTop: 4,
-                    fontSize: compact ? 17 : 19,
-                    lineHeight: 1.32,
+                    marginTop: dense ? 2 : 4,
+                    fontSize: dense ? 14 : compact ? 17 : 19,
+                    lineHeight: 1.28,
                     fontWeight: active ? 650 : 500,
                     color: active ? THEME.text : isDone ? THEME.textMuted : "#7C8AA0",
                     display: "-webkit-box",
-                    WebkitLineClamp: 3,
+                    WebkitLineClamp: dense ? 2 : 3,
                     WebkitBoxOrient: "vertical",
                     overflow: "hidden",
                   }}

@@ -109,6 +109,16 @@ function convertToCfr(sceneId: string, webm: string, mp4: string, trimSec: numbe
     console.log(`[sync] ${sceneId}: clipe CFR em cache`);
     return;
   }
+  // Gravacao nova ja sai H264 CFR 30fps 1920x1080 CRF12: se nao precisa cortar, copia sem reencodar.
+  if (trimSec <= 0.001 && path.extname(webm).toLowerCase() === ".mp4") {
+    const fr = ffprobeFrameRates(webm);
+    if (fr.r === "30/1" && fr.avg === "30/1") {
+      fs.copyFileSync(webm, mp4);
+      fs.mkdirSync(CONVERT_CACHE_DIR, { recursive: true });
+      fs.writeFileSync(cacheFile, signature);
+      return;
+    }
+  }
   const ffArgs = ["-y", "-hide_banner", "-loglevel", "error", "-i", webm];
   if (trimSec > 0) ffArgs.push("-ss", trimSec.toFixed(3));
   ffArgs.push("-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", mp4);
@@ -174,6 +184,7 @@ function cleanStale(dir: string, keep: Set<string>): void {
 }
 
 function main(): void {
+  const syncErrors: string[] = [];
   const storyboard = readJson<Storyboard>(path.join(TMP_DIR, "storyboard.json"), "storyboard");
   validateStoryboard(storyboard);
   fs.mkdirSync(CLIPS_DIR, { recursive: true });
@@ -249,13 +260,13 @@ function main(): void {
       const proofTimes = telemetry.filter((e) => PROOF_ACTIONS.includes(e.action)).map((e) => Math.max(0, e.timeSec - trimSec));
       const tl = buildTimeline({ videoSec: videoDurationSec, beats, cuts, audioSec: audioDurationSec, leadSec: lead, clicks, proofs: proofTimes });
       const problems = narrationProblems(phrases, tl.silences);
-      if (problems.length) fail(`${sb.id}: ${problems.join("; ")}`);
+      if (problems.length) syncErrors.push(`${sb.id}: ${problems.join("; ")}`);
       durationInFrames = Math.ceil(tl.durationSec * FPS);
 
       const adjusted = adjustTelemetry(telemetry, trimSec, tl.timeMap);
       const proofs = adjusted.filter((e) => PROOF_ACTIONS.includes(e.action));
-      if (proofs.length === 0) fail(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio nao fica evidente`);
-      for (const p of proofs) if (!p.box && p.action !== "field_disappeared") fail(`${sb.id}: evento de prova "${p.label}" sem boundingBox (elemento nao localizado na tela)`);
+      if (proofs.length === 0) syncErrors.push(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio nao fica evidente`);
+      for (const p of proofs) if (!p.box && p.action !== "field_disappeared") syncErrors.push(`${sb.id}: evento de prova "${p.label}" sem boundingBox (elemento nao localizado na tela)`);
 
       Object.assign(scene, {
         durationInFrames,
@@ -275,6 +286,11 @@ function main(): void {
 
     scene.durationInFrames = Math.max(1, scene.durationInFrames);
     scenes.push(scene);
+  }
+
+  if (syncErrors.length) {
+    for (const e of syncErrors) console.error(`[sync] ERRO: ${e}`);
+    fail(`${syncErrors.length} problema(s) de ritmo/prova acima; corrija e rode de novo (o audio e a gravacao ficam em cache).`);
   }
 
   // Capitulos didaticos: a cena com cartao ganha "Criterio N de T".

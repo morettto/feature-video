@@ -128,7 +128,7 @@ export const FeatureDemoVideo: React.FC = () => {
   const hudOpacity = hudVisible
     ? Math.min(interpolate(frame, [hudStart, hudStart + 14], [0, 1], CLAMP), interpolate(frame, [hudEnd - 14, hudEnd], [1, 0], CLAMP))
     : 0;
-  const hudSlide = spring({ frame: frame - hudStart, fps, config: { damping: 200 }, durationInFrames: 22 });
+  const hudSlide = Number.isFinite(hudStart) ? spring({ frame: frame - hudStart, fps, config: { damping: 200 }, durationInFrames: 22 }) : 0;
   const hudItems: HudItem[] = timelines.map((t) => {
     const status = frame >= t.doneFrame ? "done" : frame >= t.startFrame ? "active" : "pending";
     const framesSinceChange = status === "done" ? frame - t.doneFrame : status === "active" ? frame - t.startFrame : 0;

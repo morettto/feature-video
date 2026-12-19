@@ -1039,16 +1039,22 @@ async function run(ctx, stepName, extra, opts) {
   }
   const env = { ...process.env, ...mediaEnv(ctx) };
   const npm = (name, args = [], more = {}) => liveAsync("npm", ["run", name, ...(args.length ? ["--", ...args] : [])], { cwd: ctx.studioDir, shell: true, env: { ...env, ...more } });
-  // Este PC ja corrompeu quadros antes: vai direto no modo seguro.
+  // Este PC ja corrompeu quadros antes: vai direto no modo seguro (so no Remotion).
   const safe = { FV_RENDER_SAFE: "1" };
   const startSafe = stepName === "render" && (env.FV_RENDER_SAFE === "1" || loadState(ctx).renderSafe === true);
-  let code = await npm(stepName, extra, startSafe ? safe : {});
+  // Render rapido (FFmpeg + camadas) por padrao; FV_RENDER_ENGINE=remotion (ou args extras) usa o Remotion.
+  const fastRender = stepName === "render" && env.FV_RENDER_ENGINE !== "remotion" && extra.length === 0;
+  let code = await npm(fastRender ? "render" : stepName === "render" ? "render:remotion" : stepName, extra, startSafe && !fastRender ? safe : {});
+  if (fastRender && code !== 0) {
+    out("\n[render] render rapido indisponivel/falhou: usando o Remotion (mais lento)...");
+    code = await npm("render:remotion", [], startSafe ? safe : {});
+  }
   if (stepName === "render" && code === 0 && !extra.length) {
     // Nenhum video sai piscando sem aviso: todos os quadros sao conferidos.
     let check = await npm("check");
     if (check === 3 && !startSafe) {
-      out("\n[render] quadros piscando: renderizando de novo no modo seguro (2 abas por vez, mais lento)...");
-      code = await npm("render", [], safe);
+      out("\n[render] quadros piscando: renderizando de novo no Remotion em modo seguro (2 abas por vez, mais lento)...");
+      code = await npm("render:remotion", [], safe);
       if (code === 0) check = await npm("check");
       if (code === 0 && check === 0) saveState(ctx, { renderSafe: true });
     }
@@ -1206,6 +1212,10 @@ function voiceSetup(ctx) {
     if (!has("omnivoice, pydub, transformers")) {
       // sem as dependencias de demo/treino do OmniVoice (gradio, tensorboard...): so o que a voz usa
       if (pip(["transformers>=5.3,<6", "accelerate", "pydub", "audioop-lts; python_version>='3.13'"]) !== 0 || pip(["--no-deps", "omnivoice==0.2.1"]) !== 0) return fail();
+    }
+    // Whisper na GPU (int8_float16) e ~3x mais rapido; as DLLs CUDA vem destes pacotes. Se falhar, cai para CPU.
+    if (hw.gpu && !has("nvidia.cublas, nvidia.cudnn")) {
+      pip(["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]);
     }
   }
   out(`\n[2/2] Modelos (${hw.engine === "omni" ? "voz ~3,3 GB" : "voz ~165 MB"} + conferencia da fala ~1,6 GB, so na 1a vez, sem login)`);

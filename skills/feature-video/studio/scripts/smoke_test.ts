@@ -257,7 +257,7 @@ async function main(): Promise<number> {
   // 6. Render final
   const out = P("out", "feature-demo.mp4");
   fs.rmSync(out, { force: true });
-  const rendered = npmRun("render");
+  const rendered = npmRun("render:remotion");
   const size = fs.existsSync(out) ? fs.statSync(out).size : 0;
   const duration = size ? Number.parseFloat(ffprobe(["-show_entries", "format=duration", "-of", "csv=p=0", out])) : 0;
   const streams = size

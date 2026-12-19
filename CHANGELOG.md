@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.5.0
+
+Vídeo de 5 minutos (292 s, 8768 quadros, 31 cenas, 11 critérios) com voz clonada local "moretto", abas, formulários, filtros, modal e exportação: render de 10 min para 1min47; gravação de 4min02 para 1min17; sync de 20 s para 5 s; prints de 15 s para 7 s; voz clonada com conferência na GPU.
+
+- **Render rápido (≈5,5× no render).** Cenas demo são compostas pelo FFmpeg: fundo estático, clipe já em 30 fps (timeMap por quadro, sem voltar 1 quadro nas pausas), uma faixa PNG transparente por estado (moldura, chrome/URL/REC, cabeçalho, checklist, provas, capítulo) e legendas em faixa própria 1380×150; intro/outro continuam no Remotion e rodam em paralelo. Se o FFmpeg completo não estiver no PATH, `run render` cai no Remotion sozinho (`FV_RENDER_ENGINE=remotion` força).
+  - As fontes são pré-carregadas em todos os pesos antes do primeiro quadro (evita estado sem texto) e cada navegador de rasterização roda em processo próprio.
+- **Gravação paralela.** Novo `rec.recordScenes([["id", async ({ page, rec }) => { ... }], ...])`: até 4 cenas independentes gravadas ao mesmo tempo, cada uma no seu navegador (4× mais rápido na prática: 242 s → 77 s). `recordScene` em sequência continua disponível para cenas dependentes; `FV_RECORD_WORKERS=1` desliga.
+- **Sync sem reencodar.** Se a gravação nova já é H.264 CFR 30fps e não precisa cortar, o sync copia o clipe (20 s → 5 s) e não perde geração.
+- **Voz clonada mais rápida sem perder qualidade.** O Whisper de conferência roda na GPU NVIDIA em `int8_float16` quando disponível (≈3,3× mais rápido; setup instala `nvidia-cublas-cu12` e `nvidia-cudnn-cu12`; cai para CPU sozinho). A geração começa em 10 passos e sobe para 14/16 só nas cenas que a conferência reprovar (a fala final continua conferida letra a letra).
+- **Prints em paralelo:** 3 navegadores geram os prints de prova ao mesmo tempo (15 s → 7 s).
+- **Erros todos de uma vez:** `sync` acumula e mostra todos os problemas de ritmo/prova de todas as cenas (não para no primeiro), e continua falhando em vez de avisar.
+- **Checklist compacto:** com 9 ou mais critérios o painel lateral reduz espaçamento e fonte para caber inteiro na tela (11 critérios sem corte).
+- **Correção:** `IntroCard/OutroCard` renderizados sozinhos (manifesto temporário do render rápido) não quebram mais em `spring()` com `hudStart` infinito.
+- Atualize os testes: `render:remotion` no smoke; `recordScenes` no SKILL.md e no guia; número de página/versão 3.5.0.
+
+**Ao atualizar:** rode `setup` e regrave com `recordScenes` para ganhar o paralelismo; para o render rápido mantenha um FFmpeg completo no PATH (ou rode com `FV_RENDER_ENGINE=remotion`).
+
+
 ## 3.4.0
 
 Correções a partir de um vídeo real de 12 critérios (6min03) que saiu com quadros em mosaico, tarjas vazias, zoom em tela legível, sobreposição entre cenas e quase metade do tempo em silêncio.

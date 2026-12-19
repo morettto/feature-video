@@ -42,6 +42,10 @@ A narração de cada cena demo é dividida em trechos por `|`, e a gravação ma
 - **`rec.offCamera(fn)`** tira do vídeo o que não interessa (preparar dados, esperas longas).
 - A gravação é capturada direto do Chromium em 1920x1080 (layout 1280x720, `deviceScaleFactor` 1.5) e salva como `tmp/raw/<id>.mp4` H.264 CRF 12. O sync gera o clipe **CFR 30fps** (`-r 30`, CRF 12) com o FFmpeg embutido no Remotion e confere `r_frame_rate = avg_frame_rate = 30/1`.
 
+## 2.1 Gravação em paralelo
+
+`await rec.recordScenes([["ca-01", async ({ page, rec }) => { ... }], ["ca-02", async ({ page, rec }) => { ... }]])` grava até 4 cenas ao mesmo tempo, cada uma no seu navegador; use sempre o `rec` do callback. Em cenas que dependem de dados criados por outra cena no servidor, use `rec.recordScene(id, fn)` em sequência. `FV_RECORD_WORKERS=1` desliga o paralelismo.
+
 ## 3. Câmera fixa (sem zoom)
 
 A tela aparece **sempre inteira, em visão geral**, do começo ao fim da cena: zoom esconde contexto e amplia qualquer defeito da captura. O gravador não aproxima nunca e `zoomScale` (em qualquer método) é ignorado.
@@ -107,6 +111,8 @@ Sempre comece por `node <pasta-da-skill>/scripts/fv.mjs doctor`. Ele mostra o qu
 - Vídeo dessincronizado: confirme que rodou `run sync` depois da última gravação ou narração (ele refaz os MP4 CFR e o manifesto).
 
 - Vídeo piscando: o `run render` confere todos os quadros e refaz sozinho no modo seguro (`FV_RENDER_SAFE=1`), que fica lembrado para o projeto. Para conferir um MP4 qualquer: `npm run check -- <arquivo.mp4>` dentro do estúdio. Entre cenas o corte é seco, sem crossfade.
+- Render rápido: usa FFmpeg completo (overlay/alphamerge/loop). Sem ele no PATH, cai no Remotion sozinho (`FV_RENDER_ENGINE=remotion` força o Remotion). O render rápido também mostra o tempo em `[render-fast]`; para ver em paralelo os estados, ajuste `FV_RASTER_PAGES`.
+- Gravação lenta: confirme que o script usa `recordScenes` (até 4 cenas em paralelo) e não `recordScene` em sequência; `FV_RECORD_WORKERS` controla o número de navegadores.
 - Erro *N trechos e M rec.beat()*: cada `|` da narração precisa de um `rec.beat()` na gravação da mesma cena.
 
 **Licença**

@@ -91,7 +91,10 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MIN_REF_SEC = 8.0
 GOOD_REF_SEC = 20.0
 SEED = 20260101
-NUM_STEP = 16  # medido: 16 passos = mesma fidelidade de 32 com metade do tempo; 10 ja erra palavras
+NUM_STEP = 16  # teto de passos (fidelidade de referencia)
+# Passos por tentativa: comeca mais rapido (10) e sobe se a conferencia reprovar.
+# A conferencia por Whisper garante o mesmo texto; 10 passos ja passa na maioria dos trechos.
+STEP_SCHEDULE = (10, 14, 16)
 MAX_CER = 0.04  # tolerancia da conferencia (com acentos); acima disso a cena e refeita
 TRIES = 3
 
@@ -310,13 +313,42 @@ def tts() -> Any:
     return _tts
 
 
+def _enable_nvidia_dlls() -> None:
+    """No Windows, as DLLs do CUDA vem dos pacotes nvidia-* e precisam entrar no caminho de busca."""
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec("nvidia")
+        if not spec or not spec.submodule_search_locations:
+            return
+        root = Path(next(iter(spec.submodule_search_locations)))
+        for sub in ("cublas", "cudnn"):
+            for d in (root / sub / "bin", root / sub / "lib"):
+                if d.is_dir():
+                    os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+                    if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+                        os.add_dll_directory(str(d))
+    except Exception:
+        pass
+
+
 def asr() -> Any:
     global _asr
     if _asr is None:
         from faster_whisper import WhisperModel
 
         offline()
-        _asr = WhisperModel(str(ASR_DIR), device="cpu", compute_type="int8", cpu_threads=max(2, (os.cpu_count() or 4) // 2))
+        # GPU (se houver e as bibliotecas CUDA do faster-whisper estiverem presentes) e ~3x mais rapido no int8.
+        if ENGINE == "omni" and os.environ.get("FV_WHISPER_DEVICE", "auto") != "cpu":
+            try:
+                if device() == "cuda":
+                    _enable_nvidia_dlls()
+                    _asr = WhisperModel(str(ASR_DIR), device="cuda", compute_type="int8_float16", cpu_threads=12)
+            except Exception as exc:
+                log(f"Whisper na GPU indisponivel ({type(exc).__name__}); usando CPU")
+                _asr = None
+        if _asr is None:
+            _asr = WhisperModel(str(ASR_DIR), device="cpu", compute_type="int8", cpu_threads=max(2, (os.cpu_count() or 4) // 2))
     return _asr
 
 
@@ -515,7 +547,7 @@ def pocket_prompt(name: str) -> Any:
     return model.voice_state(emb)
 
 
-def synth(text: str, prompt: Any, seed: int) -> Any:
+def synth(text: str, prompt: Any, seed: int, steps: int = NUM_STEP) -> Any:
     import numpy as np
 
     model = tts()
@@ -524,7 +556,7 @@ def synth(text: str, prompt: Any, seed: int) -> Any:
     import torch
 
     torch.manual_seed(seed)
-    return np.asarray(model.generate(text=text, language="pt", voice_clone_prompt=prompt, num_step=NUM_STEP)[0], dtype=np.float32).reshape(-1)
+    return np.asarray(model.generate(text=text, language="pt", voice_clone_prompt=prompt, num_step=steps)[0], dtype=np.float32).reshape(-1)
 
 
 # --------------------------------------------------------------------------- #
@@ -624,9 +656,12 @@ def cmd_speak(name: str, jobs_file: str) -> int:
             units.append({"job": str(job["id"]), "k": k, "text": part, "attempt": 0, "best": None})
     tries = 5 if ENGINE == "pocket" else TRIES
 
+    def steps_for(attempt: int) -> int:
+        return STEP_SCHEDULE[min(attempt, len(STEP_SCHEDULE) - 1)]
+
     def generate(u: dict[str, Any]) -> Any:
         tg = time.time()
-        y = synth(u["text"], prompt, SEED + 1000 * u["attempt"] + 37 * u["k"])
+        y = synth(u["text"], prompt, SEED + 1000 * u["attempt"] + 37 * u["k"], steps_for(u["attempt"]))
         clock["gerar"] += time.time() - tg
         clock["geracoes"] += 1
         _, s1 = speech_bounds(y, SR)

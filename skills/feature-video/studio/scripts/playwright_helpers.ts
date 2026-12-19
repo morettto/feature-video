@@ -850,6 +850,38 @@ export class SceneRecorder {
     return this.finishScene(page, context);
   }
 
+  /**
+   * Grava VARIAS cenas independentes em paralelo, cada uma no seu navegador (mais rapido em videos longos).
+   * Uso: await rec.recordScenes([["ca-01", async ({ page }) => { ... }], ["ca-02", async ({ page }) => { ... }]]);
+   * Cenas que dependem de estado do servidor criado por outra cena devem ser gravadas em sequencia (recordScene).
+   */
+  async recordScenes(jobs: [string, (ctx: { page: Page; context: BrowserContext; rec: SceneRecorder }) => Promise<void>][]): Promise<SceneResult[]> {
+    if (this.page) throw new Error("recordScenes nao pode rodar com uma cena aberta neste SceneRecorder.");
+    const only = (process.env.FV_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const runnable = jobs.filter(([id]) => only.length === 0 || only.includes(id));
+    for (const [id] of jobs) if (!runnable.some(([rid]) => rid === id)) console.log(`[record] ${id}: pulada (FV_ONLY=${only.join(",")})`);
+    if (!runnable.length) return [];
+    const workers = Math.max(1, Math.min(Number(process.env.FV_RECORD_WORKERS ?? 4), runnable.length));
+    let next = 0;
+    const results: SceneResult[] = [];
+    const worker = async () => {
+      const rec = new SceneRecorder({ ...this.opts });
+      try {
+        for (;;) {
+          const i = next++;
+          if (i >= runnable.length) return;
+          const [id, fn] = runnable[i];
+          const r = await rec.recordScene(id, fn);
+          if (r) results.push(r);
+        }
+      } finally {
+        await rec.close();
+      }
+    };
+    await Promise.all(Array.from({ length: workers }, worker));
+    return results.sort((a, b) => jobs.findIndex(([id]) => id === a.sceneId) - jobs.findIndex(([id]) => id === b.sceneId));
+  }
+
   async close(): Promise<void> {
     if (this.page) await this.abortScene();
     if (this.browser) await this.browser.close();

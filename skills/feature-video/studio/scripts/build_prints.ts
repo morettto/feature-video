@@ -166,21 +166,27 @@ async function main(): Promise<void> {
 
   const missing = sb.acceptanceCriteria.filter((c) => !items.some((i) => i.criterionId === c.id));
   if (jobs.length) {
-    const browser = await chromium.launch({
-      headless: true,
-      executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined,
-      channel: process.env.FV_BROWSER_CHANNEL || undefined,
-    });
+    const launch = { headless: true, executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined, channel: process.env.FV_BROWSER_CHANNEL || undefined };
+    const workers = Math.max(1, Math.min(jobs.length, Number(process.env.FV_PRINT_WORKERS ?? 3)));
+    const browsers = await Promise.all(Array.from({ length: workers }, () => chromium.launch(launch)));
     try {
-      const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
-      for (const { item, html } of jobs) {
-        await page.setContent(html, { waitUntil: "load" });
-        await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: path.join(OUT_DIR, item.file) });
-        console.log(`[prints] ${item.file}  ${item.criterionId} · ${item.eventLabel}`);
-      }
+      let next = 0;
+      await Promise.all(
+        browsers.map(async (browser) => {
+          const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
+          for (;;) {
+            const i = next++;
+            if (i >= jobs.length) return;
+            const { item, html } = jobs[i];
+            await page.setContent(html, { waitUntil: "load" });
+            await page.evaluate(() => document.fonts.ready);
+            await page.screenshot({ path: path.join(OUT_DIR, item.file) });
+            console.log(`[prints] ${item.file}  ${item.criterionId} · ${item.eventLabel}`);
+          }
+        }),
+      );
     } finally {
-      await browser.close();
+      await Promise.all(browsers.map((b) => b.close()));
     }
   }
 
