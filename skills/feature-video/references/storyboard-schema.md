@@ -25,13 +25,13 @@ O storyboard é o roteiro único do vídeo. O agente escreve esse arquivo em `.f
 | `type` | `"intro" \| "demo" \| "outro"` | `demo` = gravação real do app. `intro` e `outro` são cards animados. |
 | `title` | string | Título curto exibido no topo da cena demo. |
 | `criterionId` | string? | Obrigatório em toda cena `demo`. Precisa existir em `acceptanceCriteria`. Várias cenas podem apontar para o mesmo critério: o checklist marca ✅ após o último evento de prova da última delas. |
-| `narration` | string | Fala em pt-BR natural, com 10 a 25 palavras (veja o guia de estilo). Em cenas `demo`, `\|` separa os trechos; cada um começa no `rec.beat()` correspondente da gravação. O `\|` não é falado. |
+| `narration` | string | Fala em pt-BR natural, com 10 a 25 palavras (máximo 30: o `run tts` recusa acima disso; veja o guia de estilo). Em cenas `demo`, `\|` separa pelo menos dois trechos, cada um terminado em pontuação; cada trecho começa no `rec.beat()` correspondente da gravação. O `\|` não é falado. |
 | `uiStepsDescription` | string? | O que o Playwright vai fazer na cena. Serve de guia para escrever o `tmp/record_feature.ts`. |
 | `lookFor` | string? | **Didática (recomendado em toda cena demo).** O que o espectador deve observar, em até ~8 palavras: `"o alerta vermelho abaixo do e-mail"`. Aparece no cartão de capítulo e como selo "Observe" durante a cena. |
 
 **Capítulos automáticos:** a primeira cena `demo` de cada critério abre com um cartão "Critério N de T" (1,8 s) com o texto do critério e o `lookFor`. A narração entra 0,9 s antes de ele sair, como quem já vai falando. Para desligar: `run sync -- --no-chapters`.
 
-**Validações automáticas do `run sync`:** ids únicos, `type` válido, `criterionId` existente, todo critério coberto por pelo menos uma cena `demo` e um `rec.beat()` para cada `|` da narração (senão o sync falha), aviso se a primeira cena não for `intro` ou a última não for `outro`.
+**Validações automáticas:** o `run tts`/`run all` recusa o storyboard antes de gravar (ids únicos, `type`, `criterionId`, todo critério com cena `demo`, até 30 palavras por cena, `|` e pontuação nos trechos). O `run sync` falha se faltar `rec.beat()` para algum `|`, se algum trecho ficar mais de 2s sem fala, ou se faltar evento de prova (erro/sucesso/campo/loading).
 
 ## Exemplo completo e comentado
 
@@ -40,7 +40,7 @@ O que os comentários explicam:
 
 - `changesSummary`: saiu do `git diff` (validação de CPF, novo campo condicional, loader).
 - `ca-02`: um critério de campo condicional mostra o campo **aparecendo e sumindo**.
-- `ca-03a` e `ca-03b`: um fluxo longo foi dividido em duas cenas do mesmo critério, cada uma com uma frase curta, para o zoom acompanhar cada evento.
+- `ca-03a` e `ca-03b`: um fluxo longo foi dividido em duas cenas do mesmo critério, cada uma com frase curta e os `|`/`rec.beat()` próprios.
 
 ```json
 {

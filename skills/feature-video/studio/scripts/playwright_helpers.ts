@@ -19,8 +19,8 @@
  * Cada cena gera em tmp/raw/: <id>.mp4 (video), <id>.telemetry.json (TelemetryEvent[]) e <id>.meta.json.
  *
  * Qualidade: o layout e 1280x720 (coordenadas da telemetria), mas a tela e capturada em 1920x1080
- * (deviceScaleFactor 1.5) direto do compositor do Chromium (screencast JPEG q95) e codificada em
- * H.264 quase sem perda. Texto nitido mesmo com o zoom da camera.
+ * (deviceScaleFactor 1.5) direto do compositor do Chromium (Page.captureScreenshot JPEG q95) e codificada em
+ * H.264 quase sem perda. Texto nitido em tela cheia.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -59,42 +59,9 @@ const IDLE_KEEP_SEC = 0.45;
 /** Duracao do circulo do clique (animacao __fv_ripple). */
 const RIPPLE_MS = 700;
 
-/** Letra (px de layout) que ainda se le em tela cheia no video. Abaixo disso a camera aproxima. */
-const READABLE_PX = 11;
-/** Tamanho que a letra miuda passa a ter com o zoom, e o limite da aproximacao. */
-const TARGET_PX = 14;
-const MAX_ZOOM = 1.6;
-/** Controle sem texto (icone, "x", engrenagem) ate este tamanho precisa de zoom. */
-const TINY_CONTROL_PX = 24;
-
-/** Zoom que o elemento PRECISA: 1 quando ja da para ler. `textPx` = letra predominante; null = sem texto. */
-export function neededZoom(textPx: number | null, box: BoundingBox | null): number {
-  if (!box) return 1;
-  if (textPx === null) return Math.max(box.width, box.height) <= TINY_CONTROL_PX ? 1.5 : 1;
-  return textPx < READABLE_PX ? Math.min(MAX_ZOOM, round3(TARGET_PX / Math.max(1, textPx))) : 1;
-}
-
 // Funcao montada de texto para nao passar pelo esbuild (texto puro o Playwright avalia mas NAO chama).
 const inPage = (body: string) => new Function("el", body) as (el: Element) => unknown;
 const SCROLL_TO = inPage("el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })");
-/** Letra com mais caracteres no elemento (px), ou null se ele nao tem texto. */
-const TEXT_PX = inPage(String.raw`
-  var root = (el.type === "checkbox" || el.type === "radio") && el.labels && el.labels[0] ? el.labels[0] : el;
-  var sizes = {};
-  var add = function (node, text) {
-    var n = (text || "").trim().length;
-    if (n) { var px = parseFloat(getComputedStyle(node).fontSize); sizes[px] = (sizes[px] || 0) + n; }
-  };
-  if ("value" in root && root.tagName !== "BUTTON" && root.tagName !== "LI") add(root, String(root.value || root.placeholder || "campo"));
-  var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (var i = 0; i < 400 && walker.nextNode(); i++) {
-    var p = walker.currentNode.parentElement;
-    if (p && p.getClientRects().length && !/^(SCRIPT|STYLE|OPTION)$/.test(p.tagName)) add(p, walker.currentNode.nodeValue);
-  }
-  var best = null;
-  for (var k in sizes) if (best === null || sizes[k] > sizes[best]) best = k;
-  return best === null ? null : Number(best);
-`);
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -290,30 +257,76 @@ export interface MarkEventOptions {
   print?: boolean;
 }
 
-/** Captura cada quadro pintado pelo Chromium (com o horario exato) e gera um MP4 CFR 30fps nitido. */
+/**
+ * Captura a tela em ~30/s com Page.captureScreenshot (quadro completo, pedido ao compositor) e gera um MP4
+ * CFR 30fps nitido. Nao usa Page.startScreencast: no Chromium headless ele entregava quadros com blocos
+ * vazios/trocados (mosaico, tarja faltando) que ficavam presos na tela ate a proxima acao.
+ */
 class Screencast {
   private frames: { file: string; t: number }[] = [];
   private writes: Promise<void>[] = [];
   private cdp: CDPSession | null = null;
+  private running = false;
+  private loop: Promise<void> | null = null;
+  private last: Buffer | null = null;
+  private navigating = false;
+  private navStartedAt = 0;
 
   constructor(private readonly dir: string) {}
 
   async start(context: BrowserContext, page: Page): Promise<void> {
     fs.rmSync(this.dir, { recursive: true, force: true });
     fs.mkdirSync(this.dir, { recursive: true });
-    const cdp = await context.newCDPSession(page);
-    this.cdp = cdp;
-    cdp.on("Page.screencastFrame", (f) => {
-      const file = path.join(this.dir, `${String(this.frames.length).padStart(6, "0")}.jpg`);
-      this.frames.push({ file, t: f.metadata.timestamp ?? Date.now() / 1000 });
-        this.writes.push(fs.promises.writeFile(file, Buffer.from(f.data, "base64")));
-      cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
+    this.cdp = await context.newCDPSession(page);
+    // Nao pede quadro no meio de uma navegacao: o Chromium pode deixar o captureScreenshot pendurado.
+    page.on("request", (r) => {
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) {
+        this.navigating = true;
+        this.navStartedAt = Date.now();
+      }
     });
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, maxWidth: CAPTURE.width, maxHeight: CAPTURE.height, everyNthFrame: 1 });
+    const navDone = () => { this.navigating = false; };
+    page.on("load", navDone);
+    page.on("requestfailed", (r) => { if (r.isNavigationRequest() && r.frame() === page.mainFrame()) navDone(); });
+    this.running = true;
+    this.loop = this.captureLoop();
+  }
+
+  private async captureLoop(): Promise<void> {
+    const cdp = this.cdp;
+    if (!cdp) return;
+    while (this.running) {
+      if (this.navigating) {
+        if (Date.now() - this.navStartedAt > 15_000) this.navigating = false;
+        else { await sleep(30); continue; }
+      }
+      const started = Date.now();
+      try {
+        // Um captureScreenshot disparado junto com uma navegacao pode ficar pendurado no Chromium:
+        // o limite evita travar a gravacao (o trecho de carregamento ja sai do video de qualquer forma).
+        const pending = cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 95, fromSurface: true, captureBeyondViewport: false });
+        pending.catch(() => undefined);
+        const shot = await Promise.race([pending, sleep(1000).then(() => null)]);
+        if (!shot || !this.running) continue;
+        const buf = Buffer.from(shot.data, "base64");
+        if (!this.last || !buf.equals(this.last)) {
+          this.last = buf;
+          const file = path.join(this.dir, `${String(this.frames.length).padStart(6, "0")}.jpg`);
+          this.frames.push({ file, t: Date.now() / 1000 });
+          this.writes.push(fs.promises.writeFile(file, buf));
+        }
+      } catch {
+        // pagina fechando ou trocando de documento: tenta no proximo ciclo
+      }
+      const left = 33 - (Date.now() - started);
+      if (left > 0) await sleep(left);
+    }
   }
 
   async stop(): Promise<void> {
-    await this.cdp?.send("Page.stopScreencast").catch(() => undefined);
+    this.running = false;
+    await this.loop?.catch(() => undefined);
+    this.loop = null;
     await Promise.all(this.writes);
   }
 
@@ -563,17 +576,11 @@ export class SceneRecorder {
     await page.mouse.move(this.mouse.x, this.mouse.y);
   }
 
-  private record(action: TelemetryAction, label: string, box: BoundingBox | null, zoomScale: number): TelemetryEvent {
-    const event: TelemetryEvent = { timeSec: round3(this.elapsed()), action, label, box: clampBox(box), zoomScale };
+  private record(action: TelemetryAction, label: string, box: BoundingBox | null): TelemetryEvent {
+    // Sem zoom de camera: tela sempre inteira. Elementos que nao dao para ler ganham destaque/borda.
+    const event: TelemetryEvent = { timeSec: round3(this.elapsed()), action, label, box: clampBox(box), zoomScale: 1 };
     if (!this.offCam) this.events.push(event);
     return event;
-  }
-
-  /** Zoom medido no elemento. `max` so consegue reduzir (1 = nunca aproximar): tela legivel nao ganha zoom. */
-  private async zoomFor(locator: Locator | null, box: BoundingBox | null, max = MAX_ZOOM): Promise<number> {
-    if (!locator || !box) return 1;
-    const textPx = (await locator.evaluate(TEXT_PX, undefined, { timeout: 1000 }).catch(() => READABLE_PX)) as number | null;
-    return Math.min(max, neededZoom(textPx, box));
   }
 
   /** Se o elemento estiver fora da tela, rola suavemente ate o centro e espera a rolagem terminar. */
@@ -625,10 +632,10 @@ export class SceneRecorder {
     return box;
   }
 
-  /** Move suave, mostra o alvo, clica e deixa a reacao da tela visivel antes da proxima acao. */
+  /** Move suave, mostra o alvo, clica e deixa a reacao da tela visivel antes da proxima acao. `zoomScale` e ignorado (sem zoom). */
   async humanClick(locator: Locator, label: string, action: TelemetryAction = "click", opts: { zoomScale?: number; force?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
-    const event = this.record(action, label, box, await this.zoomFor(locator, box, opts.zoomScale));
+    const event = this.record(action, label, box);
     await sleep(140); // mira e clica, sem pose
     this.lastClickAt = Date.now();
     await locator.click({ delay: 70, force: opts.force });
@@ -639,7 +646,7 @@ export class SceneRecorder {
   /** Clica no campo, limpa se tiver valor e digita com 70ms por caractere (nunca instantaneo). */
   async humanType(locator: Locator, text: string, label: string, opts: { zoomScale?: number; delayMs?: number; clear?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
-    const event = this.record("type", label, box, await this.zoomFor(locator, box, opts.zoomScale));
+    const event = this.record("type", label, box);
     this.lastClickAt = Date.now();
     await locator.click({ delay: 50 });
     if (opts.clear !== false) {
@@ -654,7 +661,7 @@ export class SceneRecorder {
   /** Seleciona uma opcao de <select> nativo de forma visivel (o dropdown do SO nao aparece no video). */
   async humanSelect(locator: Locator, value: string | { label: string }, label: string, opts: { zoomScale?: number } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
-    const event = this.record("click", label, box, await this.zoomFor(locator, box, opts.zoomScale));
+    const event = this.record("click", label, box);
     await sleep(140);
     this.lastClickAt = Date.now();
     await locator.selectOption(value);
@@ -675,13 +682,13 @@ export class SceneRecorder {
   /**
    * Marca um momento-chave (erro, sucesso, campo condicional, loading...).
    * Aguarda o elemento ficar visivel (ou sumir, em field_disappeared), captura o boundingBox,
-   * registra a telemetria e segura 0,7s (a fala do trecho segura a tela o quanto precisar). O zoom e decidido pela legibilidade do elemento.
+   * registra a telemetria e segura 0,7s (a fala do trecho segura a tela o quanto precisar). Sem zoom de camera.
    */
   async markEvent(
     locatorOrNull: Locator | null,
     action: TelemetryAction,
     label: string,
-    zoomScale?: number,
+    _zoomScale?: number,
     opts: MarkEventOptions = {},
   ): Promise<TelemetryEvent> {
     const timeout = opts.timeoutMs ?? 10_000;
@@ -698,7 +705,7 @@ export class SceneRecorder {
       }
     }
     if (opts.boxFrom) box = (await safeBox(opts.boxFrom)) ?? box;
-    const event = this.record(action, label, box, action === "field_disappeared" ? 1 : await this.zoomFor(opts.boxFrom ?? locatorOrNull, box, zoomScale));
+    const event = this.record(action, label, box);
     const hold = opts.holdMs ?? (action === "loading_start" ? 300 : 700);
     if (PROOF_ACTIONS.includes(action) && opts.print !== false && this.page && !this.offCam) {
       // Print da prova (vira imagem anotada em out/prints): tirado depois que a tela assentou.

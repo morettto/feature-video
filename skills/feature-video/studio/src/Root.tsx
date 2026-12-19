@@ -7,7 +7,7 @@ import type { RenderManifest } from "./types";
 
 const manifest = manifestJson as unknown as RenderManifest;
 
-/** Duracao total = soma das cenas - sobreposicao das transicoes (TransitionSeries). */
+/** Duracao total = soma das cenas (corte seco, sem sobreposicao). */
 export const computeTotalFrames = (m: RenderManifest): number => {
   if (m.scenes.length === 0) return 150; // tela de instrucoes enquanto nao ha manifesto
   const sum = m.scenes.reduce((acc, scene) => acc + scene.durationInFrames, 0);

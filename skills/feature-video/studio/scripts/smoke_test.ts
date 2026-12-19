@@ -247,7 +247,7 @@ async function main(): Promise<number> {
   const manifest = JSON.parse(fs.readFileSync(P("src", "manifest.json"), "utf8")) as RenderManifest;
   const clip = P("public", "assets", "clips", "ca-01.mp4");
   const rate = fs.existsSync(clip) ? ffprobe(["-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,avg_frame_rate", "-of", "csv=p=0", clip]) : "";
-  const syncOk = manifest.scenes.length === 2 && fs.existsSync(clip) && rate.split(",").every((r) => r === "30/1");
+  const syncOk = manifest.scenes.length === 2 && fs.existsSync(clip) && rate.split(",").filter(Boolean).every((r) => r.trim() === "30/1");
   const totalFrames = manifest.scenes.reduce((a, s) => a + s.durationInFrames, 0) - (manifest.scenes.length - 1) * manifest.transitionFrames;
   if (!record("sync (manifest + CFR)", syncOk, `${manifest.scenes.length} cenas, clipe ${rate || "ausente"} fps, ${totalFrames} frames`)) return finish();
 

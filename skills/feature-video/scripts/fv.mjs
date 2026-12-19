@@ -68,7 +68,7 @@ const EMPTY_MANIFEST = {
   height: 1080,
   viewportWidth: 1280,
   viewportHeight: 720,
-  transitionFrames: 12,
+  transitionFrames: 0,
   featureTitle: "Nenhum video gerado ainda",
   featureSubtitle: "Rode /feature-video (ou npm run smoke) para gerar o manifesto",
   changesSummary: [],
@@ -755,6 +755,46 @@ const pidAlive = (pid) => {
 };
 
 /**
+ * Confere o storyboard ANTES da narracao/gravacao (falha rapido, sem gastar minutos): campos basicos,
+ * cobertura dos criterios, narracao curta (ate 30 palavras) e trechos por "|" com pontuacao antes do "|".
+ * A sincronia fina (beats, provas, silencio) e conferida no `run sync`.
+ */
+function storyboardProblems(sb) {
+  if (!sb || typeof sb !== "object") return ["storyboard.json invalido ou ausente"];
+  const problems = [];
+  for (const key of ["featureTitle", "featureSubtitle", "appUrl", "changesSummary", "acceptanceCriteria", "scenes"]) {
+    if (sb[key] === undefined) problems.push(`falta o campo "${key}"`);
+  }
+  if (!Array.isArray(sb.scenes) || !sb.scenes.length) return [...problems, "sem cenas"];
+  const criteria = new Set((sb.acceptanceCriteria ?? []).map((c) => c.id));
+  const ids = new Set();
+  for (const s of sb.scenes) {
+    if (!s || !s.id) { problems.push("cena sem id"); continue; }
+    if (ids.has(s.id)) problems.push(`id de cena duplicado: ${s.id}`);
+    ids.add(s.id);
+    if (!["intro", "demo", "outro"].includes(s.type)) problems.push(`${s.id}: type invalido "${s.type}"`);
+    if (s.criterionId && !criteria.has(s.criterionId)) problems.push(`${s.id}: criterionId "${s.criterionId}" nao existe em acceptanceCriteria`);
+    if (s.type === "demo" && !s.criterionId) problems.push(`${s.id}: cena demo precisa de criterionId`);
+    const narration = String(s.narration ?? "").replace(/\|/g, " ");
+    const words = narration.split(/\s+/).filter(Boolean).length;
+    if (!words) problems.push(`${s.id}: narracao vazia`);
+    if (words > 30) problems.push(`${s.id}: narracao com ${words} palavras (maximo 30): encurte ou divida em duas cenas`);
+    if (s.type === "demo") {
+      const phrases = String(s.narration ?? "").split("|").map((x) => x.trim()).filter(Boolean);
+      if (phrases.length < 2) problems.push(`${s.id}: narracao sem "|": divida em trechos (cada "|" vira um rec.beat())`);
+      phrases.slice(0, -1).forEach((ph, i) => {
+        if (!/[.,:;!?…]$/.test(ph)) problems.push(`${s.id}: trecho ${i + 1} "...${ph.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto`);
+      });
+    }
+  }
+  for (const c of sb.acceptanceCriteria ?? []) {
+    if (!sb.scenes.some((s) => s.type === "demo" && s.criterionId === c.id)) problems.push(`criterio ${c.id} ("${c.label}") sem cena demo`);
+  }
+  // intro/outro nas pontas e apenas recomendado (o sync avisa, nao bloqueia: o teste de fumaca usa so intro + demo).
+  return problems;
+}
+
+/**
  * Narracao. Pode ser iniciada em segundo plano assim que o storyboard existe (`run tts`): ela anda
  * enquanto o agente escreve o script de gravacao. O `run all` espera essa execucao e reaproveita o cache.
  */
@@ -775,6 +815,12 @@ async function runTts(ctx, extra) {
 }
 
 async function runTtsNow(ctx, extra) {
+  const sbProblems = storyboardProblems(readJson(path.join(ctx.studioDir, "tmp", "storyboard.json")));
+  if (sbProblems.length) {
+    out("[tts] ERRO no storyboard (corrija tmp/storyboard.json):");
+    for (const p of sbProblems) out(`  - ${p}`);
+    return 1;
+  }
   const runner = pythonRunner(ctx.studioDir);
   if (!runner || !edgeTtsVersion(runner)) {
     out("[tts] edge-tts nao esta pronto neste projeto. Rode o setup (node <skill>/scripts/fv.mjs setup).");
@@ -912,6 +958,12 @@ async function runAll(ctx, extra, opts) {
   const sb = path.join(ctx.studioDir, "tmp", "storyboard.json");
   if (!exists(sb)) {
     out("Falta o roteiro .feature-video-studio/tmp/storyboard.json (o agente escreve conforme o SKILL.md).");
+    return 1;
+  }
+  const sbProblems = storyboardProblems(readJson(sb));
+  if (sbProblems.length) {
+    out("[erro] Corrija .feature-video-studio/tmp/storyboard.json antes de gerar:");
+    for (const p of sbProblems) out(`  - ${p}`);
     return 1;
   }
   const gate = voiceGate(ctx);

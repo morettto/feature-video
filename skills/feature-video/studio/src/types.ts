@@ -120,7 +120,7 @@ export interface TelemetryEvent {
   label: string;
   /** Coordenadas no viewport 1280x720 (deviceScaleFactor 1 = pixels do video). */
   box: BoundingBox | null;
-  /** Calculado na gravacao: 1 quando da para ler sem zoom; maior so para letra miuda ou icone pequeno. */
+  /** Sempre 1: a camera fica em tela cheia (sem zoom). Campo mantido por compatibilidade. */
   zoomScale?: number;
   /** Print da tela no momento da prova (tmp/raw/<arquivo>), usado em out/prints. */
   shot?: string;
@@ -212,7 +212,7 @@ export interface RenderManifest {
   height: 1080;
   viewportWidth: 1280;
   viewportHeight: 720;
-  transitionFrames: 12;
+  transitionFrames: number;
   featureTitle: string;
   featureSubtitle: string;
   changesSummary: string[];
@@ -233,7 +233,7 @@ export const EMPTY_MANIFEST: RenderManifest = {
   height: 1080,
   viewportWidth: 1280,
   viewportHeight: 720,
-  transitionFrames: 12,
+  transitionFrames: 0,
   featureTitle: "Nenhum video gerado ainda",
   featureSubtitle: "Rode /feature-video (ou npm run smoke) para gerar o manifesto",
   changesSummary: [],

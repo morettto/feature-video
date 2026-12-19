@@ -1,45 +1,22 @@
-import React, { useMemo } from "react";
+import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { PROOF_ACTIONS, THEME, type TelemetryAction, type TelemetryEvent, type UrlMark } from "../types";
-
-/** Estado da camera: escala + ponto focal normalizado (0..1) no viewport gravado. */
-interface Cam {
-  s: number;
-  fx: number;
-  fy: number;
-}
-
-interface Keyframe {
-  frame: number;
-  target: Cam;
-  durationInFrames: number;
-}
 
 interface ZoomCameraProps {
   telemetry: TelemetryEvent[];
   urlTimeline?: UrlMark[];
-  viewportWidth: number;
-  viewportHeight: number;
+  /** Viewport de layout em que a gravacao foi feita (so para escalar as coordenadas 1280x720). */
+  viewportWidth?: number;
+  viewportHeight?: number;
   /** Tamanho exibido do video (area de conteudo do BrowserFrame). */
   width: number;
   height: number;
-  /** Quanto tempo o zoom segura cada evento antes de voltar a visao geral (s). */
+  /** Quanto tempo o destaque segura cada evento (s). */
   holdSec?: number;
   children: React.ReactNode;
 }
 
-const OVERVIEW: Cam = { s: 1, fx: 0.5, fy: 0.5 };
-/** Abaixo disso o zoom nao ajuda a ler. */
-const MIN_ZOOM = 1.15;
-/** Um zoom que nao fica na tela por pelo menos este tempo (s) vira tremida: nao acontece. */
-const MIN_ZOOM_SEC = 1.5;
 const CLAMP = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
-const mix = (a: Cam, b: Cam, t: number): Cam => ({
-  s: a.s + (b.s - a.s) * t,
-  fx: a.fx + (b.fx - a.fx) * t,
-  fy: a.fy + (b.fy - a.fy) * t,
-});
 
 const ACTION_COLORS: Partial<Record<TelemetryAction, string>> = {
   error_shown: THEME.red,
@@ -50,71 +27,6 @@ const ACTION_COLORS: Partial<Record<TelemetryAction, string>> = {
   loading_end: THEME.indigo,
   highlight: THEME.violet,
 };
-
-function targetFor(ev: TelemetryEvent, vw: number, vh: number): Cam {
-  if (!ev.box) return OVERVIEW;
-  const desired = ev.zoomScale ?? 1; // a gravacao so pede zoom quando o elemento nao da para ler
-  // nunca corta elementos grandes: limita o zoom para o elemento (com folga) caber no quadro
-  const fit = Math.min(vw / (ev.box.width * 1.3), vh / (ev.box.height * 1.6));
-  const s = Math.min(desired, fit);
-  if (s < MIN_ZOOM) return OVERVIEW; // aproximacao que nao muda a leitura so esconde contexto
-  return { s, fx: (ev.box.x + ev.box.width / 2) / vw, fy: (ev.box.y + ev.box.height / 2) / vh };
-}
-
-/** Keyframes so dos eventos que precisam de zoom: entra, segura ate +holdSec (ou ate a tela mudar de assunto) e volta. */
-function buildKeyframes(events: TelemetryEvent[], fps: number, vw: number, vh: number, holdSec: number): Keyframe[] {
-  const sorted = [...events].sort((a, b) => a.timeSec - b.timeSec);
-  const keyframes: Keyframe[] = [];
-  const push = (kf: Keyframe) => {
-    const last = keyframes[keyframes.length - 1];
-    if (last && kf.frame - last.frame < 6) {
-      last.target = kf.target; // eventos quase simultaneos: o mais recente vence, sem "tremer"
-      last.durationInFrames = kf.durationInFrames;
-      return;
-    }
-    keyframes.push(kf);
-  };
-  sorted.forEach((ev, i) => {
-    const start = Math.round(ev.timeSec * fps);
-    const next = sorted[i + 1];
-    const nextStart = next ? Math.round(next.timeSec * fps) : Infinity;
-    const target = targetFor(ev, vw, vh);
-    const nextZooms = !!next && targetFor(next, vw, vh).s > 1;
-    if (target.s === 1 || (!nextZooms && nextStart - start < MIN_ZOOM_SEC * fps)) {
-      if (keyframes.length && keyframes[keyframes.length - 1].target.s > 1) push({ frame: start, target: OVERVIEW, durationInFrames: Math.round(0.8 * fps) });
-      return;
-    }
-    push({ frame: start, target, durationInFrames: Math.round(0.8 * fps) });
-    const end = start + Math.round(holdSec * fps);
-    // outro zoom logo em seguida: desliza direto, sem afastar e aproximar de novo
-    if (end < nextStart && !(nextZooms && nextStart - end < 1.5 * fps)) push({ frame: end, target: OVERVIEW, durationInFrames: Math.round(0.8 * fps) });
-  });
-  return keyframes;
-}
-
-/** Camera continua: cada keyframe parte do estado REAL da camera no instante em que comeca. */
-function cameraAt(frame: number, keyframes: Keyframe[], fps: number): Cam {
-  let from = OVERVIEW;
-  let current = OVERVIEW;
-  for (let i = 0; i < keyframes.length; i++) {
-    const kf = keyframes[i];
-    if (frame < kf.frame) break;
-    const nextFrame = keyframes[i + 1]?.frame;
-    const at = nextFrame !== undefined && frame >= nextFrame ? nextFrame : frame;
-    const progress = spring({ frame: at - kf.frame, fps, config: { damping: 200 }, durationInFrames: kf.durationInFrames });
-    current = mix(from, kf.target, progress);
-    from = current;
-  }
-  return current;
-}
-
-/** scale + translate que centralizam o foco sem nunca expor bordas vazias. */
-function toTransform(cam: Cam, width: number, height: number) {
-  const s = Math.max(1, cam.s);
-  const tx = clamp(width / 2 - s * cam.fx * width, width - s * width, 0);
-  const ty = clamp(height / 2 - s * cam.fy * height, height - s * height, 0);
-  return { s, tx, ty };
-}
 
 const BadgeIcon: React.FC<{ action: TelemetryAction; frame: number }> = ({ action, frame }) => {
   const common = { width: 22, height: 22, viewBox: "0 0 22 22", fill: "none" } as const;
@@ -160,16 +72,14 @@ const BadgeIcon: React.FC<{ action: TelemetryAction; frame: number }> = ({ actio
 };
 
 /**
- * Tela cheia por padrao. So aproxima quando a gravacao mediu que o elemento nao da para ler
- * (letra miuda, icone pequeno). Os eventos de prova ganham borda + badge sem mexer na camera.
+ * Tela SEMPRE em visao geral (sem zoom de camera: zoom escondia contexto e ampliava defeitos da captura).
+ * Os eventos de prova ganham borda + badge para apontar o que observar.
  */
 export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, urlTimeline = [], viewportWidth, viewportHeight, width, height, holdSec = 3, children }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const keyframes = useMemo(() => buildKeyframes(telemetry, fps, viewportWidth, viewportHeight, holdSec), [telemetry, fps, viewportWidth, viewportHeight, holdSec]);
-  const cam = cameraAt(frame, keyframes, fps);
-  const { s, tx, ty } = toTransform(cam, width, height);
-  const k = width / viewportWidth; // pixels exibidos por pixel gravado
+  const k = width / (viewportWidth ?? 1280);
+  const ky = height / (viewportHeight ?? 720);
 
   const proofs = telemetry.filter((e) => e.box && PROOF_ACTIONS.includes(e.action)).sort((a, b) => a.timeSec - b.timeSec);
   const t = frame / fps;
@@ -178,9 +88,7 @@ export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, urlTimeline =
 
   return (
     <div style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
-      <div style={{ position: "absolute", left: 0, top: 0, width, height, transformOrigin: "0 0", transform: `translate(${tx}px, ${ty}px) scale(${s})` }}>
-        {children}
-      </div>
+      <div style={{ position: "absolute", left: 0, top: 0, width, height }}>{children}</div>
       {proofs.map((ev, i) => {
         const box = ev.box!;
         const end = Math.min(ev.timeSec + holdSec + 1, ...changes.filter((c) => c > ev.timeSec + 0.01));
@@ -188,10 +96,10 @@ export const ZoomCamera: React.FC<ZoomCameraProps> = ({ telemetry, urlTimeline =
         const opacity = Math.min(interpolate(t, [ev.timeSec, ev.timeSec + 0.2], [0, 1], CLAMP), interpolate(t, [end - 0.2, end], [1, 0], CLAMP));
         const color = ACTION_COLORS[ev.action] ?? THEME.indigo;
         const pad = 7;
-        const left = tx + s * box.x * k - pad;
-        const top = ty + s * box.y * k - pad;
-        const w = s * box.width * k + pad * 2;
-        const h = s * box.height * k + pad * 2;
+        const left = box.x * k - pad;
+        const top = box.y * ky - pad;
+        const w = box.width * k + pad * 2;
+        const h = box.height * ky + pad * 2;
         // Badge como "etiqueta" no canto superior direito, montada sobre a borda: quase nunca cobre
         // conteudo (textos de UI costumam ser alinhados a esquerda). Perto do topo, desce para a borda de baixo.
         const badgeH = 36;

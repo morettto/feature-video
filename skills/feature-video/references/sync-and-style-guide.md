@@ -29,32 +29,24 @@ A narração de cada cena demo é dividida em trechos por `|`, e a gravação ma
 | Início de um trecho | 0,15s depois que a tela chega no `rec.beat()` dele; se há clique no trecho, a fala termina junto com o clique |
 | Emenda entre trechos | sempre numa pausa real da voz (medida no áudio), com o excesso de silêncio aparado |
 | Fala mais longa que a ação | a tela espera 0,5s depois da prova do trecho (ou no fim dele, se não há prova) |
-| Ação mais longa que a fala | a fala seguinte espera a tela (aviso acima de 2,5s sem fala) |
+| Ação mais longa que a fala | a fala seguinte espera a tela; acima de 2s sem fala o `sync` FALHA |
 | Fim da cena | 0,5s depois da última palavra |
-| Transição entre cenas | 12 frames (0,4s); entre cenas demo a moldura do navegador fica firme |
+| Transição entre cenas | corte seco (sem sobreposição nem fade: nada de fantasma/piscada) |
 
 **Onde pôr o `rec.beat()`:**
 - O trecho descreve uma **ação** ("depois marcamos a opção"): logo antes do `humanClick`/`humanType`.
 - O trecho comenta um **resultado** ("o alerta aparece"): logo depois do `assertVisible`, antes do `markEvent`.
 - Ponha o `|` depois de vírgula, dois-pontos ou ponto: ali a voz já faz pausa, e a espera soa natural.
 
-- **Carregamento de página** não aparece: o gravador segura a tela anterior até a nova estar pronta (load, rede quieta, fontes).
+- **Carregamento de página** não aparece: o gravador segura a tela anterior até a nova estar pronta (load, rede quieta, fontes). A captura usa `Page.captureScreenshot` (quadro completo do compositor); não é usado `Page.startScreencast`, que podia entregar mosaico/tarja vazia presa na tela.
 - **`rec.offCamera(fn)`** tira do vídeo o que não interessa (preparar dados, esperas longas).
 - A gravação é capturada direto do Chromium em 1920x1080 (layout 1280x720, `deviceScaleFactor` 1.5) e salva como `tmp/raw/<id>.mp4` H.264 CRF 12. O sync gera o clipe **CFR 30fps** (`-r 30`, CRF 12) com o FFmpeg embutido no Remotion e confere `r_frame_rate = avg_frame_rate = 30/1`.
 
-## 3. Câmera (zoom automático)
+## 3. Câmera fixa (sem zoom)
 
-O padrão é a **tela cheia**: zoom em tela legível só esconde contexto. A cada evento, o gravador mede o elemento real e só pede aproximação quando ela é necessária:
+A tela aparece **sempre inteira, em visão geral**, do começo ao fim da cena: zoom esconde contexto e amplia qualquer defeito da captura. O gravador não aproxima nunca e `zoomScale` (em qualquer método) é ignorado.
 
-| Elemento | Zoom |
-|---|---|
-| Letra predominante de 11px ou mais | nenhum |
-| Letra menor que 11px | o suficiente para equivaler a 14px, até 1,6x |
-| Controle sem texto de até 24px (ícone, "x", engrenagem) | 1,5x |
-| Checkbox/radio | mede o texto do `label` |
-| Elemento grande, que não caberia no quadro aproximado | nenhum |
-
-O zoom também é descartado quando ficaria menos de 1,5s na tela. Zooms seguidos deslizam de um para o outro, sem afastar e aproximar. O parâmetro `zoomScale` só reduz o zoom medido (`1` = nunca aproximar).
+O foco fica com a **borda + badge** do evento de prova (que somem quando a tela muda) e com o destaque do ponteiro/clique.
 
 - Os eventos de prova (`error_shown`, `success_shown`, `field_*`, `loading_*`, `highlight`) ganham **borda + badge** com o `label`, que some quando a tela muda (próximo evento ou troca de página). Escreva labels de 2 a 4 palavras ("CPF obrigatório", "Pedido confirmado").
 - Eventos a menos de 0,2s um do outro se fundem (o mais recente vence), sem tremedeira.
@@ -85,6 +77,10 @@ Sempre comece por `node <pasta-da-skill>/scripts/fv.mjs doctor`. Ele mostra o qu
 - `403` / `SkewAdjustmentError` / sem áudio: rode o `setup` de novo (ele atualiza o edge-tts; o serviço muda o token de tempos em tempos). Atrás de proxy corporativo, o host `speech.platform.bing.com` (WebSocket) precisa estar liberado. O script respeita `HTTPS_PROXY`.
 - Cena com `wordsSource: "fallback"`: rode `run tts --force --only <id>`.
 
+**Vídeo mudo, longo ou cortando frase**
+- O `sync` falha e diz a cena e o trecho: *N s de tela sem fala* → fale mais nesse trecho (quebre com `|` + `rec.beat()`) ou use `rec.offCamera()`; *acaba sem pontuação* → mova o `|`; *sem `|`* → divida a narração; *N trechos e M rec.beat()* → acerte os beats e regrave.
+- O `run tts`/`run all` recusa o storyboard antes de gravar quando passa de 30 palavras numa cena, falta pontuação/`|` ou algum critério ficou sem cena demo.
+
 **Playwright / seletores**
 - Prefira `getByRole`, `getByLabel`, `getByText` e `data-testid`. Evite classes CSS geradas (`.css-1x2y3z`).
 - "strict mode violation": o locator achou mais de um elemento. Refine com `.filter({ hasText })`, `.first()` ou um container (`page.locator("form").getByRole(...)`).
@@ -110,7 +106,7 @@ Sempre comece por `node <pasta-da-skill>/scripts/fv.mjs doctor`. Ele mostra o qu
 - Render lento: feche outros programas ou passe `--concurrency=50%` (`run render --concurrency=50%`).
 - Vídeo dessincronizado: confirme que rodou `run sync` depois da última gravação ou narração (ele refaz os MP4 CFR e o manifesto).
 
-- Vídeo piscando: o `run render` confere todos os quadros e refaz sozinho no modo seguro (`FV_RENDER_SAFE=1`), que fica lembrado para o projeto. Para conferir um MP4 qualquer: `npm run check -- <arquivo.mp4>` dentro do estúdio.
+- Vídeo piscando: o `run render` confere todos os quadros e refaz sozinho no modo seguro (`FV_RENDER_SAFE=1`), que fica lembrado para o projeto. Para conferir um MP4 qualquer: `npm run check -- <arquivo.mp4>` dentro do estúdio. Entre cenas o corte é seco, sem crossfade.
 - Erro *N trechos e M rec.beat()*: cada `|` da narração precisa de um `rec.beat()` na gravação da mesma cena.
 
 **Licença**

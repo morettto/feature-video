@@ -19,7 +19,7 @@ Homologação, PR, demo para o cliente, evidência para o QA: todo mundo quer **
 | | O que você recebe |
 |---|---|
 | 🎬 **Prova real** | Cada critério é executado no app rodando, com assert antes de marcar ✅. Se falhar, o agente relata o bug em vez de fingir. |
-| 🎓 **Didático** | Capítulo por critério ("Critério 2 de 3"), "O que observar", zoom só quando não dá para ler, cursor visível, checklist ao vivo e legendas palavra por palavra. |
+| 🎓 **Didático** | Capítulo por critério ("Critério 2 de 3"), "O que observar", tela sempre inteira (sem zoom), destaque no elemento, cursor visível, checklist ao vivo e legendas palavra por palavra. |
 | 🗣️ **Sua voz** | Grave 30 segundos no navegador e todos os vídeos passam a falar com a sua voz, sempre a mesma. Clonagem local e leve, nada sai do seu computador. |
 | 📸 **Prints de evidência** | Além do vídeo, uma imagem por critério comprovado, com o critério, a descrição e o elemento destacado, mais uma galeria e um Markdown para colar no PR. |
 | 🎨 **Sua marca** | A cor e o nome do produto pintam o vídeo inteiro. |
@@ -116,7 +116,7 @@ Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
 2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o motor do seu hardware fala cada cena localmente, o Whisper confere a fala e mede o tempo de cada palavra da legenda.
 3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, captura a tela em 1920x1080 direto do Chromium e registra a posição exata de cada elemento. Roda ao mesmo tempo que a narração.
 4. **Sincronização:** cada trecho da fala começa só quando a tela chega naquele ponto. O app aparece sempre em velocidade real, com mouse em ritmo de gente e sem esperas mortas; se a fala for mais longa, a tela espera no resultado que ela descreve.
-5. **Render:** o Remotion monta abertura → capítulos → encerramento, com destaque no elemento (zoom só em letra miúda ou ícone pequeno), checklist ✅, legendas e transições. Todos os quadros são conferidos: se algum piscar, o vídeo é refeito em modo seguro.
+5. **Render:** o Remotion monta abertura → capítulos → encerramento, com destaque no elemento (tela sempre cheia, sem zoom), checklist ✅, legendas e cortes secos entre cenas. Todos os quadros são conferidos: se algum piscar, o vídeo é refeito em modo seguro.
 
 ## Requisitos
 

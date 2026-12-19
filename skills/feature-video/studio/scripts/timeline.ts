@@ -17,6 +17,8 @@ export const CLICK_SPEECH_END_SEC = 0.3;
 export const CARD_OVERLAP_SEC = 0.9;
 /** Fala mais longa que o trecho: a tela espera este tanto depois da prova (destaque ja desenhado). */
 export const PROOF_HOLD_AFTER_SEC = 0.5;
+/** Tela sem fala por mais que isso (s) num trecho e erro: o video fica mudo e parado. */
+export const MAX_SILENCE_SEC = 2.0;
 
 export const splitNarration = (narration: string): string[] => narration.split("|").map((p) => p.trim()).filter(Boolean);
 
@@ -102,6 +104,23 @@ export function phraseCuts(phrases: string[], words: WordTiming[], env?: Float32
     }
   }
   return cuts;
+}
+
+/**
+ * Problemas de ritmo da narracao de uma cena demo (lista vazia = ok). O sync trata todos como erro:
+ * cada trecho precisa terminar em pontuacao antes do "|" e nenhum trecho pode passar de MAX_SILENCE_SEC
+ * sem fala.
+ */
+export function narrationProblems(phrases: string[], silences: number[]): string[] {
+  const out: string[] = [];
+  if (phrases.length < 2) out.push('narracao sem "|": divida em trechos (cada "|" vira um rec.beat()) para a fala acompanhar a tela');
+  phrases.slice(0, -1).forEach((p, i) => {
+    if (!/[.,:;!?…]$/.test(p)) out.push(`trecho ${i + 1} "...${p.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto`);
+  });
+  silences.forEach((sec, k) => {
+    if (sec > MAX_SILENCE_SEC) out.push(`trecho ${k + 1} tem ${sec.toFixed(1)}s de tela sem fala (maximo ${MAX_SILENCE_SEC}s): fale mais nesse trecho (cerca de ${Math.ceil(sec * 2.5)} palavras) ou use rec.offCamera() no que nao interessa`);
+  });
+  return out;
 }
 
 export interface Timeline {

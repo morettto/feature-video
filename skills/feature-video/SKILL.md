@@ -1,6 +1,6 @@
 ---
 name: feature-video
-description: Gera UM vídeo MP4 Full HD narrado em pt-BR, 100% gratuito e local, que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade (zoom automático, cursor, capítulos por critério, checklist, legendas e cor da marca). Narra com a voz que o usuário escolher, inclusive a VOZ DELE, gravada uma vez no navegador e clonada localmente com um modelo leve. Entrega também prints anotados de cada critério. Prepara tudo sozinha. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite", "vídeo com a minha voz", "trocar a voz", "clonar minha voz", "prints dos critérios" ou quiser provar visualmente uma entrega.
+description: Gera UM vídeo MP4 Full HD narrado em pt-BR, 100% gratuito e local, que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade (tela sempre cheia sem zoom, cursor, capítulos por critério, checklist, legendas e cor da marca). Narra com a voz que o usuário escolher, inclusive a VOZ DELE, gravada uma vez no navegador e clonada localmente com um modelo leve. Entrega também prints anotados de cada critério. Prepara tudo sozinha. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite", "vídeo com a minha voz", "trocar a voz", "clonar minha voz", "prints dos critérios" ou quiser provar visualmente uma entrega.
 argument-hint: "[feature + critérios de aceite + URL do app (opcional)]"
 ---
 
@@ -67,9 +67,9 @@ Leia **só** os arquivos de tela necessários para escrever os seletores (rotas,
 
 **`.feature-video-studio/tmp/storyboard.json`**, no formato de `references/storyboard-schema.md`:
 - Cenas `intro` → uma ou mais `demo` por critério (com `criterionId`) → `outro`. Ids viram nomes de arquivo (`intro`, `ca-01`, `ca-02b`, `outro`).
-- Narração natural em pt-BR, 10 a 25 palavras por cena, sem ler código, URLs ou símbolos. A primeira cena de cada critério apresenta o critério.
-- **Fala amarrada à tela:** em toda cena demo, separe a narração em trechos com `|`, um por momento da tela, sempre depois de pontuação. Cada `|` corresponde a um `await rec.beat()` na gravação, na mesma ordem: o trecho só começa quando a tela chega ali. Ex.: `"Primeiro, tentamos finalizar o pedido sem informar o CPF: | o sistema bloqueia, com o alerta em vermelho."`. O trecho de uma ação longa (preencher formulário, calcular) precisa de fala à altura: conte ~2,5 palavras por segundo de tela (digitar 25 letras leva ~2s). Fala curta sobre ação longa vira silêncio.
-- **Fale como quem apresenta, enquanto faz:** "agora eu abro a opção Destinatário, | troco a inscrição | e salvo.", não "Pela opção Destinatário, informa-se a inscrição.". O trecho que anuncia um clique tem o `rec.beat()` ANTES do `humanClick`; nunca descreva como futuro algo que já está na tela.
+- Narração natural em pt-BR, 10 a 25 palavras por cena (máximo duro 30: o `run tts` recusa acima disso), sem ler código, URLs ou símbolos. A primeira cena de cada critério apresenta o critério.
+- **Fala amarrada à tela (obrigatório):** em toda cena demo, separe a narração em pelo menos dois trechos com `|`, cada trecho sempre depois de pontuação (vírgula, ponto, dois-pontos...). Cada `|` corresponde a um `await rec.beat()` na gravação, na mesma ordem: o trecho só começa quando a tela chega ali. Ex.: `"Primeiro, tentamos finalizar o pedido sem informar o CPF: | o sistema bloqueia, com o alerta em vermelho."`. O trecho de uma ação longa (preencher formulário, calcular) precisa de fala à altura: conte ~2,5 palavras por segundo de tela (digitar 25 letras leva ~2s) e quebre em mais trechos com `|` + `rec.beat()` se precisar. O `sync` FALHA se algum trecho ficar mais de 2s sem fala, se faltar pontuação antes do `|` ou se a cena não tiver `|`.
+- **Fale como quem apresenta, enquanto faz:** "agora eu abro a opção Destinatário, | troco a inscrição | e salvo.", não "Pela opção Destinatário, informa-se a inscrição.". O trecho que anuncia um clique tem o `rec.beat()` ANTES do `humanClick`; nunca descreva como futuro algo que já está na tela. O `run tts` e o `run all` validam o storyboard em segundos (palavras, `|`, pontuação, critérios cobertos) e param antes de gastar tempo.
 - Toda cena demo com `lookFor` curto ("o alerta vermelho abaixo do e-mail"). `changesSummary`: 2 a 5 itens do diff. Cor clara no app (tema/CSS)? Preencha `brand: { "name", "accent" }`.
 
 **Assim que salvar o storyboard, comece a narração em segundo plano**: `node .feature-video-studio/scripts/fv.mjs run tts` (não espere). A voz é a etapa mais longa em PC sem placa de vídeo e só depende do roteiro: ela anda enquanto você escreve o script de gravação. O `run all` espera essa narração terminar e reaproveita tudo, sem gerar duas vezes. Se você mudar uma fala depois, só ela é refeita.
@@ -134,7 +134,7 @@ Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`
 
 **Ritmo e câmera (já automáticos, não mexa):**
 - Mouse, clique e digitação têm ritmo de gente. Tela parada (espera, servidor respondendo) é encurtada sozinha, então não use `rec.pause()` nem `holdMs` para "dar tempo": se a fala precisar, a tela espera no resultado que ela descreve.
-- **Zoom só quando não dá para ler:** o gravador mede a letra e o tamanho do elemento e só aproxima letra miúda (< 11px) ou ícone pequeno sem texto. Não passe `zoomScale`; `1` desliga o zoom naquele evento.
+- **Câmera fixa, tela sempre inteira (sem zoom):** o gravador não aproxima nunca; `zoomScale` é ignorado (mesmo se você passar). A prova aparece com borda colorida + badge no elemento, sem mexer no enquadramento.
 - Carregamento de página (tela branca, esqueleto) sai sozinho do vídeo. Navegue e aja sempre pelos métodos do `rec`.
 - Preparação que não interessa a quem assiste (encher o carrinho, recriar dados, devolver cenário, cálculo demorado), inclusive logo depois do `goto`: `await rec.offCamera(async () => { ... })`. Não narre o que está fora do vídeo.
 
@@ -145,8 +145,14 @@ Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`
 Termina a narração (se já começou no Passo 4, só espera) **e** grava ao mesmo tempo, depois prints → sincronização → render Full HD → conferência de todos os quadros (se algum piscar, renderiza de novo em modo seguro), e termina com `VIDEO PRONTO`. Para na primeira etapa com problema dizendo o que corrigir; o que já deu certo fica em cache.
 
 - Seletor/assert falhou: veja `tmp/raw/<id>.error.png`, corrija o script e regrave só a cena (`FV_ONLY=<id>`; no PowerShell `$env:FV_ONLY="<id>"`) com `run record`, depois `run all`. `FV_HEADED=1` mostra o navegador.
-- Erro do `sync` *N trechos e M rec.beat()*: acerte a quantidade (um `rec.beat()` por `|`) e regrave a cena.
-- Avisos do `sync`, corrija todos antes de entregar: *tela sem fala* → fale mais naquele trecho ou use `rec.offCamera()`; *acaba sem pontuação* → mova o `|`; *sem evento de prova* → corrija o script; *critérios sem cena* → grave-os (nunca `--allow-uncovered` na entrega).
+- **O `sync` é rígido: qualquer problema abaixo FALHA e não gera vídeo.** Corrija e rode `run all` de novo (o que já deu certo fica em cache):
+  - *N trechos e M rec.beat()* → acerte a quantidade (um `rec.beat()` por `|`) e regrave a cena (`run record`);
+  - *tela sem fala (mais de 2s)* → fale mais naquele trecho (quebre em mais `|` + `rec.beat()`) ou tire a preparação com `rec.offCamera()`;
+  - *acaba sem pontuação* → ponha o `|` depois de vírgula/ponto;
+  - *sem `|`* → divida a narração em trechos;
+  - *sem evento de prova* ou *sem boundingBox* → corrija o script (`assertVisible` + `markEvent` no elemento real) e regrave;
+  - *critérios sem cena demo* → grave-os (nunca `--allow-uncovered` na entrega).
+- Erro do `tts` com lista logo no começo: é o storyboard (mais de 30 palavras numa cena, trecho sem pontuação, critério sem cena etc.). Corrija antes de gravar.
 - Mudou só o texto: `run all` de novo (só o áudio é refeito).
 - Editou algo em `src/`: rode `run typecheck` antes.
 

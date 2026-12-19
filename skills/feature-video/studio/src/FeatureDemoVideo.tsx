@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AbsoluteFill, continueRender, delayRender, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { linearTiming, TransitionSeries } from "@remotion/transitions";
-import { fade } from "@remotion/transitions/fade";
+import { AbsoluteFill, continueRender, delayRender, interpolate, Sequence, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import manifestJson from "./manifest.json";
 import { ChecklistHUD, type HudItem } from "./components/ChecklistHUD";
 import { DemoScene } from "./components/DemoScene";
@@ -140,21 +138,11 @@ export const FeatureDemoVideo: React.FC = () => {
   return (
     <AbsoluteFill style={{ fontFamily: THEME.fontFamily }}>
       <Backdrop />
-      <TransitionSeries>
-        {scenes.map((scene, i) => (
-          <React.Fragment key={scene.id}>
-            {i > 0 ? (
-              <TransitionSeries.Transition
-                presentation={fade({ shouldFadeOutExitingScene: !(scene.type === "demo" && scenes[i - 1].type === "demo") })}
-                timing={linearTiming({ durationInFrames: transitionFrames })}
-              />
-            ) : null}
-            <TransitionSeries.Sequence durationInFrames={scene.durationInFrames} name={`${scene.id} - ${scene.title}`}>
-              {renderScene(scene)}
-            </TransitionSeries.Sequence>
-          </React.Fragment>
-        ))}
-      </TransitionSeries>
+      {scenes.map((scene, i) => (
+        <Sequence key={scene.id} from={starts[i]} durationInFrames={scene.durationInFrames} name={`${scene.id} - ${scene.title}`}>
+          {renderScene(scene)}
+        </Sequence>
+      ))}
       {hudVisible && hudItems.length > 0 ? <ChecklistHUD items={hudItems} opacity={hudOpacity} slide={hudSlide} /> : null}
       <div
         style={{

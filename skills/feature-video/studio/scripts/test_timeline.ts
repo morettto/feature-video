@@ -1,6 +1,6 @@
 /** Checagem rapida da sincronia fala x tela (npx tsx scripts/test_timeline.ts). */
 import assert from "node:assert/strict";
-import { buildTimeline, envelope, outputTime, phraseCuts, retimeWords, snapToPause, splitNarration } from "./timeline";
+import { buildTimeline, envelope, MAX_SILENCE_SEC, narrationProblems, outputTime, phraseCuts, retimeWords, snapToPause, splitNarration } from "./timeline";
 import { sourceTimeAt } from "../src/types";
 
 const phrases = splitNarration("Enviando sem CPF, | o alerta aparece. | Pronto.");
@@ -44,4 +44,9 @@ assert.equal(sourceTimeAt(tl.timeMap, 5), 3); // velocidade real
 assert.equal(sourceTimeAt(tl.timeMap, 9), 6.5); // parado no alerta ate a fala acabar
 assert.equal(sourceTimeAt(tl.timeMap, 99), 9);
 assert.ok(w.every((x, i) => i === 0 || x.startMs >= w[i - 1].endMs));
+// narracao ruim e erro de sync: sem "|", trecho sem pontuacao e silencio acima do limite
+assert.equal(narrationProblems(splitNarration("Uma frase so."), []).length, 1);
+assert.ok(narrationProblems(splitNarration("Sem pontuacao | fim."), []).some((p) => p.includes("sem pontuacao")));
+assert.ok(narrationProblems(splitNarration("Primeiro, | fim."), [MAX_SILENCE_SEC + 0.1]).some((p) => p.includes("sem fala")));
+assert.equal(narrationProblems(splitNarration("Primeiro, | fim."), [1.2]).length, 0);
 console.log("ok");

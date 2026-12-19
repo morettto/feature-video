@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { serializeSrt, type Caption } from "@remotion/captions";
 import { mediaBinary } from "./media";
-import { buildTimeline, envelope, outputTime, phraseCuts, retimeWords, splitNarration } from "./timeline";
+import { buildTimeline, envelope, narrationProblems, outputTime, phraseCuts, retimeWords, splitNarration } from "./timeline";
 import {
   CHAPTER_SEC,
   chunkWords,
@@ -43,9 +43,7 @@ const SRT_PATH = path.join(STUDIO_ROOT, "out", "feature-demo.srt");
 
 const FPS = 30;
 const BREATHING_SEC = 0.45;
-const TRANSITION_FRAMES = 12;
-/** Tela sem fala por mais que isso (s) num trecho: parece travado; o sync avisa. */
-const MAX_SILENCE_SEC = 2.5;
+const TRANSITION_FRAMES = 0; // corte seco entre cenas: sem sobreposicao/fantasma
 /** Mantem um respiro antes do instante em que a pagina ficou pronta. */
 const TRIM_LEAD_SEC = 0.15;
 
@@ -246,23 +244,18 @@ function main(): void {
             `precisa de exatamente ${phrases.length - 1}. Cada "|" da fala corresponde a um rec.beat() no ponto da tela que ela descreve.`,
         );
       }
-      if (phrases.length === 1) warn(`${sb.id}: narracao sem "|": a fala nao acompanha a tela. Separe em trechos e marque rec.beat() na gravacao`);
-      phrases.slice(0, -1).forEach((p) => {
-        if (!/[.,:;!?…]$/.test(p)) warn(`${sb.id}: o trecho "...${p.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto, senao a frase e cortada no meio`);
-      });
       const clicks = telemetry.filter((e) => e.action === "click").map((e) => Math.max(0, e.timeSec - trimSec));
       const cuts = phrases.length > 1 ? phraseCuts(phrases, audio.words, audioEnvelope(mp3Src)) : [];
       const proofTimes = telemetry.filter((e) => PROOF_ACTIONS.includes(e.action)).map((e) => Math.max(0, e.timeSec - trimSec));
       const tl = buildTimeline({ videoSec: videoDurationSec, beats, cuts, audioSec: audioDurationSec, leadSec: lead, clicks, proofs: proofTimes });
-      tl.silences.forEach((sec, k) => {
-        if (sec > MAX_SILENCE_SEC) warn(`${sb.id}: ${sec.toFixed(1)}s de tela sem fala depois de "${phrases[k].slice(0, 40)}...": fale mais nesse trecho ou use rec.offCamera() no que nao interessa`);
-      });
+      const problems = narrationProblems(phrases, tl.silences);
+      if (problems.length) fail(`${sb.id}: ${problems.join("; ")}`);
       durationInFrames = Math.ceil(tl.durationSec * FPS);
 
       const adjusted = adjustTelemetry(telemetry, trimSec, tl.timeMap);
       const proofs = adjusted.filter((e) => PROOF_ACTIONS.includes(e.action));
-      if (proofs.length === 0) warn(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio pode nao ficar evidente`);
-      for (const p of proofs) if (!p.box && p.action !== "field_disappeared") warn(`${sb.id}: evento "${p.label}" sem boundingBox (sem zoom/destaque)`);
+      if (proofs.length === 0) fail(`${sb.id}: nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio nao fica evidente`);
+      for (const p of proofs) if (!p.box && p.action !== "field_disappeared") fail(`${sb.id}: evento de prova "${p.label}" sem boundingBox (elemento nao localizado na tela)`);
 
       Object.assign(scene, {
         durationInFrames,
@@ -280,7 +273,7 @@ function main(): void {
       report.push([sb.id, sb.type, audioDurationSec.toFixed(2), "-", "-", String(durationInFrames), "-"]);
     }
 
-    scene.durationInFrames = Math.max(scene.durationInFrames, TRANSITION_FRAMES * 2 + 1);
+    scene.durationInFrames = Math.max(1, scene.durationInFrames);
     scenes.push(scene);
   }
 
@@ -302,7 +295,7 @@ function main(): void {
     height: 1080,
     viewportWidth: 1280,
     viewportHeight: 720,
-    transitionFrames: 12,
+    transitionFrames: TRANSITION_FRAMES,
     featureTitle: storyboard.featureTitle,
     featureSubtitle: storyboard.featureSubtitle,
     changesSummary: storyboard.changesSummary,

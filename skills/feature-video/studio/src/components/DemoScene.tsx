@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, Freeze, Html5Audio, interpolate, OffthreadVideo, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Freeze, Html5Audio, OffthreadVideo, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BrowserFrame } from "./BrowserFrame";
 import { CaptionsBar } from "./CaptionsBar";
 import { ZoomCamera } from "./ZoomCamera";
@@ -26,9 +26,8 @@ export const DemoScene: React.FC<{ manifest: RenderManifest; scene: ManifestScen
   const lastClipFrame = Math.max(0, Math.floor((scene.videoDurationSec ?? 0) * fps) - 2);
   const clipFrame = Math.min(lastClipFrame, Math.round(sourceTimeAt(scene.timeMap ?? [], timeSec) * fps));
   const enter = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 12 });
-  // Os textos saem antes da proxima cena entrar; a moldura do navegador fica firme (sem piscar na troca).
-  const leaveAt = scene.durationInFrames - manifest.transitionFrames;
-  const leave = interpolate(frame, [leaveAt - 6, leaveAt], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  // Corte seco entre cenas: nada de sobrepor/escurecer a moldura na troca.
+  const leave = 1;
 
   return (
     <AbsoluteFill style={{ fontFamily: THEME.fontFamily, color: THEME.text }}>

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.4.0
+
+Correções a partir de um vídeo real de 12 critérios (6min03) que saiu com quadros em mosaico, tarjas vazias, zoom em tela legível, sobreposição entre cenas e quase metade do tempo em silêncio.
+
+- **Fim dos quadros corrompidos (mosaico/tarja vazia).** A gravação deixou de usar `Page.startScreencast` do Chromium, que entregava quadros com blocos faltando ou trocados e os mantinha presos na tela até a próxima ação. Agora a captura usa `Page.captureScreenshot` (~30/s, quadro completo do compositor), com pausa durante navegação e limite de tempo para nunca travar a gravação.
+- **Fim do zoom desnecessário.** A câmera fica sempre em tela cheia; `zoomScale` (em qualquer evento ou script) é ignorado. O foco continua na borda + badge do evento de prova.
+- **Fim do fantasma entre cenas.** As transições em fade (que sobrepunham duas cenas por 12 quadros) foram trocadas por corte seco; a moldura do navegador e o vídeo não se misturam mais.
+- **Fim dos vídeos mudos e longos.** O `sync` agora FALHA (não só avisa) quando algum trecho fica mais de 2s sem fala, quando a narração não tem `|`, quando falta pontuação antes do `|`, ou quando não há evento de prova/boundingBox. O `run tts`/`run all` valida o storyboard em segundos antes de gastar tempo: até 30 palavras por cena, `|` + pontuação em toda cena demo e todos os critérios cobertos.
+- **Menos tempo de geração:** erros de roteiro param antes da narração e da gravação; vídeo sem silêncios fica bem mais curto e renderiza bem mais rápido.
+
+**Ao atualizar:** rode `run all` de novo; scripts que passavam `zoomScale` continuam compilando (o valor é ignorado). Cenas com mais de 2s sem fala agora precisam de mais fala/`rec.beat()` ou `rec.offCamera()`.
+
+
 ## 3.3.0
 
 Ritmo de pessoa apresentando, a partir de um vídeo real de 10 critérios (4min41) em que cerca de metade do tempo era silêncio.
