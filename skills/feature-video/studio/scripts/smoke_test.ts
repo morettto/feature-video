@@ -1,8 +1,8 @@
 /**
  * smoke_test.ts - teste de fumaca de ponta a ponta do estudio /feature-video.
  *
- *   edge-tts (voz real) -> Playwright (erro + campo condicional) -> sync (CFR 30fps)
- *   -> typecheck -> render MP4 (> 50KB) -> limpeza.
+ *   edge-tts (voz real) -> Playwright (erro + campo condicional) -> sync -> typecheck
+ *   -> render MP4 -> limpeza.
  *
  *   node scripts/fv.mjs run smoke                 # estrito: exige a voz real do edge-tts
  *   node scripts/fv.mjs run smoke --keep          # mantem os arquivos gerados para inspecao
@@ -12,19 +12,9 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { mediaBinary } from "./media";
+import { decodePcm, ffmpeg } from "./media";
 import { fileUrl, SceneRecorder, STUDIO_ROOT } from "./playwright_helpers";
-import { EMPTY_MANIFEST, type AudioSceneResult, type RenderManifest, type Storyboard, type TelemetryEvent } from "../src/types";
-
-function ensureDirs(): void {
-  for (const d of ["public/assets/clips", "public/assets/audio", "tmp/raw", "tmp/clips", "tmp/audio", "out"]) {
-    fs.mkdirSync(path.join(STUDIO_ROOT, d), { recursive: true });
-  }
-}
-
-function resetManifest(): void {
-  fs.writeFileSync(path.join(STUDIO_ROOT, "src", "manifest.json"), `${JSON.stringify(EMPTY_MANIFEST, null, 2)}\n`);
-}
+import { type AudioSceneResult, type RenderManifest, type Storyboard, type TelemetryEvent } from "../src/types";
 
 const argv = new Set(process.argv.slice(2));
 const KEEP = argv.has("--keep");
@@ -41,16 +31,9 @@ function record(name: string, ok: boolean, detail: string): boolean {
   return ok;
 }
 
-function npmRun(script: string, extra: string[] = []): boolean {
-  const cmd = `npm run ${script}${extra.length ? ` -- ${extra.join(" ")}` : ""}`;
-  console.log(`\n[smoke] $ ${cmd}`);
-  const r = spawnSync(cmd, { cwd: STUDIO_ROOT, shell: true, stdio: "inherit", env: process.env });
-  return r.status === 0;
-}
-
-function ffprobe(args: string[]): string {
-  const r = spawnSync(mediaBinary("ffprobe"), ["-v", "error", ...args], { encoding: "utf8", windowsHide: true });
-  return (r.stdout ?? "").trim();
+function step(name: string, extra: string[] = []): boolean {
+  console.log(`\n[smoke] $ fv run ${name}`);
+  return spawnSync(process.execPath, [P("scripts", "fv.mjs"), "run", name, ...extra], { cwd: STUDIO_ROOT, stdio: "inherit" }).status === 0;
 }
 
 const SMOKE_HTML = String.raw`<!doctype html>
@@ -121,6 +104,8 @@ function smokeStoryboard(): Storyboard {
     featureSubtitle: "Teste de fumaça do estúdio /feature-video",
     appUrl: fileUrl("tmp/smoke.html"),
     voice: "pt-BR-AntonioNeural",
+    before: "O pedido era finalizado mesmo sem CPF, e só dava para entregar no endereço do cadastro.",
+    after: "O CPF é obrigatório para finalizar, e o cliente pode informar outro endereço de entrega.",
     changesSummary: ["CPF obrigatório ao finalizar o pedido", "Campo condicional de endereço alternativo"],
     acceptanceCriteria: [{ id: "ca-01", label: "Bloqueia o pedido sem CPF e revela o endereço alternativo" }],
     scenes: [
@@ -128,7 +113,8 @@ function smokeStoryboard(): Storyboard {
         id: "intro",
         type: "intro",
         title: "Abertura",
-        narration: "Neste vídeo, vamos comprovar a nova etapa de checkout: a validação do CPF e o endereço alternativo.",
+        narration:
+          "Antes, dava para finalizar o pedido sem informar o CPF. Agora ele é obrigatório, e o cliente também pode pedir a entrega em outro endereço. O objetivo é evitar pedido sem nota fiscal.",
       },
       {
         id: "ca-01",
@@ -136,7 +122,8 @@ function smokeStoryboard(): Storyboard {
         title: "Validação de CPF e campo condicional",
         criterionId: "ca-01",
         narration:
-          "Ao finalizar sem CPF, | o pedido é bloqueado e o alerta aparece em vermelho. | Marcando outra entrega, o campo de endereço surge na hora.",
+          "Com o CPF vazio, eu clico no botão Finalizar pedido, | e o sistema bloqueia o envio, com o alerta em vermelho logo abaixo do campo. | Agora eu marco a opção Entregar em outro endereço, | o campo de endereço aparece na hora, | e eu digito a rua e o número da entrega.",
+        opening: "Neste critério, vamos validar que o pedido não pode mais ser finalizado sem CPF, porque a nota fiscal depende dele.",
         uiStepsDescription: "Clicar em Finalizar sem CPF -> erro; marcar 'Entregar em outro endereço' -> campo aparece; digitar o endereço.",
       },
     ],
@@ -149,7 +136,7 @@ async function recordSmoke(): Promise<TelemetryEvent[]> {
     const result = await rec.recordScene("ca-01", async ({ page }) => {
       await rec.goto(fileUrl("tmp/smoke.html"));
       await rec.pause(400);
-      await rec.humanClick(page.locator("#submit"), "Finalizar sem CPF");
+      await rec.humanClick(page.locator("#submit"), "Finalizar pedido");
       const erro = page.locator("#cpf-error");
       await rec.assertVisible(erro, { hasText: "CPF" });
       await rec.beat();
@@ -158,7 +145,9 @@ async function recordSmoke(): Promise<TelemetryEvent[]> {
       await rec.humanClick(page.locator("label.check"), "Entregar em outro endereço");
       const campo = page.locator("#address-field");
       await rec.assertVisible(campo);
+      await rec.beat();
       await rec.markEvent(campo, "field_appeared", "Campo condicional exibido");
+      await rec.beat();
       await rec.humanType(page.locator("#address"), "Rua das Flores, 123", "Endereço alternativo");
       await rec.assertValue(page.locator("#address"), "Rua das Flores, 123");
       await rec.pause(500);
@@ -171,18 +160,12 @@ async function recordSmoke(): Promise<TelemetryEvent[]> {
 }
 
 function cleanup(): void {
-  const files = ["tmp/smoke.html", "tmp/storyboard.json", "out/feature-demo.mp4", "out/feature-demo.srt"];
-  for (const f of files) fs.rmSync(P(f), { force: true });
-  for (const dir of ["tmp/raw", "tmp/audio", "tmp/clips", "public/assets/clips", "public/assets/audio"]) {
-    const abs = P(dir);
-    if (fs.existsSync(abs)) for (const name of fs.readdirSync(abs)) fs.rmSync(path.join(abs, name), { recursive: true, force: true });
-  }
-  resetManifest();
-  ensureDirs();
+  for (const f of ["tmp/smoke.html", "tmp/storyboard.json"]) fs.rmSync(P(f), { force: true });
+  step("clean");
 }
 
 async function main(): Promise<number> {
-  ensureDirs();
+  fs.mkdirSync(P("tmp"), { recursive: true });
   const storyboardPath = P("tmp", "storyboard.json");
   if (fs.existsSync(storyboardPath) && !FORCE) {
     const current = JSON.parse(fs.readFileSync(storyboardPath, "utf8")) as Storyboard;
@@ -203,8 +186,8 @@ async function main(): Promise<number> {
     storyboard.scenes.every((s) => fs.existsSync(P("tmp", "audio", `${s.id}.mp3`)) && fs.existsSync(P("tmp", "audio", `${s.id}.json`)));
   if (REUSE_AUDIO && audioReady()) {
     console.log("\n[smoke] --reuse-audio: usando tmp/audio existente (edge-tts NAO sera exercitado)");
-  } else if (!npmRun("tts", ["--force"])) {
-    record("tts (edge-tts)", false, "npm run tts falhou (veja a dica acima: rede/proxy/edge-tts)");
+  } else if (!step("tts", ["--force"])) {
+    record("tts (edge-tts)", false, "a etapa tts falhou (veja a dica acima: rede/proxy/edge-tts)");
     return finish();
   }
   let ttsOk = true;
@@ -239,37 +222,26 @@ async function main(): Promise<number> {
     return finish();
   }
 
-  // 4. Sync: WebM -> MP4 CFR 30fps + manifest
-  if (!npmRun("sync")) {
-    record("sync (manifest + CFR)", false, "npm run sync falhou");
+  // 4. Sync
+  if (!step("sync")) {
+    record("sync", false, "a etapa sync falhou");
     return finish();
   }
-  const manifest = JSON.parse(fs.readFileSync(P("src", "manifest.json"), "utf8")) as RenderManifest;
-  const clip = P("public", "assets", "clips", "ca-01.mp4");
-  const rate = fs.existsSync(clip) ? ffprobe(["-select_streams", "v:0", "-show_entries", "stream=r_frame_rate,avg_frame_rate", "-of", "csv=p=0", clip]) : "";
-  const syncOk = manifest.scenes.length === 2 && fs.existsSync(clip) && rate.split(",").filter(Boolean).every((r) => r.trim() === "30/1");
-  const totalFrames = manifest.scenes.reduce((a, s) => a + s.durationInFrames, 0) - (manifest.scenes.length - 1) * manifest.transitionFrames;
-  if (!record("sync (manifest + CFR)", syncOk, `${manifest.scenes.length} cenas, clipe ${rate || "ausente"} fps, ${totalFrames} frames`)) return finish();
+  const manifest = JSON.parse(fs.readFileSync(P("tmp", "manifest.json"), "utf8")) as RenderManifest;
+  const totalFrames = manifest.scenes.reduce((a, s) => a + s.durationInFrames, 0);
+  if (!record("sync", manifest.scenes.length === 2 && !!manifest.scenes[1].clip, `${manifest.scenes.length} cenas, ${totalFrames} quadros`)) return finish();
 
   // 5. Typecheck
-  if (!record("typecheck", npmRun("typecheck"), "tsc --noEmit")) return finish();
+  if (!record("typecheck", step("typecheck"), "tsc --noEmit")) return finish();
 
   // 6. Render final
   const out = P("out", "feature-demo.mp4");
   fs.rmSync(out, { force: true });
-  const rendered = npmRun("render:remotion");
-  const size = fs.existsSync(out) ? fs.statSync(out).size : 0;
-  const duration = size ? Number.parseFloat(ffprobe(["-show_entries", "format=duration", "-of", "csv=p=0", out])) : 0;
-  const streams = size
-    ? ffprobe(["-show_entries", "stream=codec_type", "-of", "csv=p=0", out])
-        .split(/\s+/)
-        .map((s) => s.replace(/,/g, ""))
-        .filter(Boolean)
-        .join("+")
-    : "";
-  const expected = totalFrames / 30;
-  const renderOk = rendered && size > 50 * 1024 && Math.abs(duration - expected) < 0.25 && streams.includes("audio");
-  record("render MP4", renderOk, `${(size / 1024).toFixed(0)} KB, ${duration.toFixed(2)}s (esperado ${expected.toFixed(2)}s), streams ${streams}`);
+  const rendered = step("render");
+  const frames = rendered ? await ffmpeg(["-i", out, "-map", "0:v:0", "-f", "null", "-"]) : 0;
+  const audioSec = rendered ? (await decodePcm(out, 16000)).length / 16000 : 0;
+  const renderOk = frames === totalFrames && Math.abs(audioSec - totalFrames / 30) < 0.1;
+  record("render MP4", renderOk, `${frames} quadros (esperado ${totalFrames}), ${audioSec.toFixed(2)}s de audio`);
   return finish();
 }
 
@@ -279,7 +251,7 @@ function finish(): number {
     cleanup();
     console.log("\n[smoke] Arquivos temporarios removidos (use --keep para inspecionar).");
   } else {
-    console.log("\n[smoke] --keep: arquivos mantidos em tmp/, public/assets/, src/manifest.json e out/.");
+    console.log("\n[smoke] --keep: arquivos mantidos em tmp/ e out/.");
   }
   console.log("\n================ RESULTADO DO TESTE DE FUMACA ================");
   for (const r of results) console.log(`  [${r.ok ? "ok" : "!!"}] ${r.name}`);

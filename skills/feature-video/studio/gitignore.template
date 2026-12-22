@@ -8,5 +8,3 @@ __pycache__/
 # Artefatos temporarios e saidas
 tmp/
 out/
-public/assets/clips/
-public/assets/audio/

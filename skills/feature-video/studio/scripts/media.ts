@@ -1,32 +1,54 @@
 /**
- * media.ts - localiza ffmpeg/ffprobe sem exigir instalacao no sistema.
- * Ordem: FV_FFMPEG/FV_FFPROBE -> FFmpeg embutido no Remotion (@remotion/compositor-*) -> PATH.
+ * media.ts - o FFmpeg da skill. O fv.mjs instala um FFmpeg completo no estudio (pacote imageio-ffmpeg) e passa
+ * o caminho em FV_FFMPEG; ninguem precisa ter FFmpeg no sistema.
  */
-import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
+import { spawn } from "node:child_process";
 
-const STUDIO_ROOT = path.resolve(__dirname, "..");
-const EXT = process.platform === "win32" ? ".exe" : "";
+export const FFMPEG = process.env.FV_FFMPEG || "ffmpeg";
 
-function bundled(name: "ffmpeg" | "ffprobe"): string | null {
-  const base = path.join(STUDIO_ROOT, "node_modules", "@remotion");
-  if (!fs.existsSync(base)) return null;
-  for (const dir of fs.readdirSync(base).filter((n) => n.startsWith("compositor-"))) {
-    const bin = path.join(base, dir, `${name}${EXT}`);
-    if (fs.existsSync(bin)) return bin;
-  }
-  return null;
+/**
+ * Roda o FFmpeg e devolve quantos quadros de video ele escreveu. `onData` recebe a saida padrao (pipe:1).
+ */
+export function ffmpeg(args: string[], onData?: (chunk: Buffer) => void): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(FFMPEG, ["-nostdin", "-hide_banner", "-v", "error", "-stats", "-y", ...args], {
+      windowsHide: true,
+      stdio: ["ignore", onData ? "pipe" : "ignore", "pipe"],
+    });
+    let err = "";
+    child.stderr!.on("data", (d) => (err = (err + d).slice(-8000)));
+    if (onData) child.stdout!.on("data", onData);
+    child.on("error", (e) => reject(new Error(`nao consegui rodar o FFmpeg (${e.message}). Rode: node scripts/fv.mjs setup`)));
+    child.on("close", (code) => {
+      const frames = [...err.matchAll(/frame=\s*(\d+)/g)].pop();
+      if (code === 0) return resolve(frames ? Number(frames[1]) : 0);
+      const why = err.split(/[\r\n]+/).filter((l) => l.trim() && !/^(frame|size)=/.test(l.trim()));
+      reject(new Error(`ffmpeg falhou (${code}): ${why.slice(-3).join(" | ")}`));
+    });
+  });
 }
 
-export function mediaBinary(name: "ffmpeg" | "ffprobe"): string {
-  const fromEnv = name === "ffmpeg" ? process.env.FV_FFMPEG : process.env.FV_FFPROBE;
-  if (fromEnv && (fromEnv === name || fs.existsSync(fromEnv))) return fromEnv;
-  return bundled(name) ?? name;
+/** Audio decodificado em mono 16 bits. O tamanho dele e a duracao exata (o cabecalho do MP3 e so estimativa). */
+export async function decodePcm(file: string, sampleRate: number): Promise<Int16Array> {
+  const chunks: Buffer[] = [];
+  await ffmpeg(["-i", file, "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "pipe:1"], (c) => chunks.push(c));
+  const buf = Buffer.concat(chunks);
+  return new Int16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + (buf.length & ~1)));
 }
 
-/** Confere se o binario responde (usado pelo diagnostico do sync). */
-export function mediaWorks(name: "ffmpeg" | "ffprobe"): boolean {
-  const r = spawnSync(mediaBinary(name), ["-version"], { encoding: "utf8", windowsHide: true });
-  return r.status === 0;
+/** No maximo `n` tarefas ao mesmo tempo. */
+export function limiter(n: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async (task) => {
+    if (running >= n) await new Promise<void>((r) => waiting.push(r));
+    else running++;
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
 }

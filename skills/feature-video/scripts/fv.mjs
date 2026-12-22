@@ -10,8 +10,8 @@
  *   node fv.mjs install-system <python|chromium-deps>
  *                                        instala um pre-requisito do SISTEMA (peca permissao ao usuario antes)
  *   node fv.mjs go                       FAZ TUDO: prepara o que faltar e gera o video (run all)
- *   node fv.mjs run all                  video inteiro: (narracao + gravacao em paralelo) -> prints -> sync -> render
- *   node fv.mjs run <tts|record|prints|sync|typecheck|render|studio|smoke|clean> [-- args]
+ *   node fv.mjs run all                  video inteiro: narracao + gravacao em paralelo, depois prints + (sync -> render)
+ *   node fv.mjs run <tts|record|prints|sync|render|typecheck|test|smoke|clean> [-- args]
  *   node fv.mjs voice [setup|record|clone|use|status|test|remove]
  *                                        voz dos videos; a do usuario e clonada 100% local (OmniVoice, conferida)
  *   node fv.mjs demo <pasta>             cria um projeto de exemplo (git + feature) para testar a skill
@@ -19,8 +19,8 @@
  *
  * Opcoes: --project <pasta> (padrao: raiz git do diretorio atual), --json
  *
- * Variaveis uteis: FV_CHROMIUM_EXECUTABLE, FV_BROWSER_CHANNEL, REMOTION_BROWSER_EXECUTABLE,
- * FV_SKIP_BROWSER_DOWNLOAD=1, PLAYWRIGHT_BROWSERS_PATH.
+ * Variaveis uteis: FV_CHROMIUM_EXECUTABLE, FV_BROWSER_CHANNEL, FV_FFMPEG, FV_SKIP_BROWSER_DOWNLOAD=1,
+ * PLAYWRIGHT_BROWSERS_PATH.
  */
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -36,7 +36,7 @@ const IS_WIN = process.platform === "win32";
  * e torch/aiohttp chamam isso ao importar. Um sitecustomize.py desliga a WMI (o Python cai no
  * registro/variaveis de ambiente, que respondem na hora). Vale para todo Python que a skill roda.
  */
-const PYFIX_SRC = "import platform as _p\ntry:\n    _p._wmi = None  # /feature-video: WMI lenta travava import torch por ~80s\nexcept Exception:\n    pass\n";
+const PYFIX_SRC = "import platform as _p\ndef _no_wmi(*_a):  # /feature-video: WMI lenta travava import torch por ~80s\n    raise OSError('WMI desligada')\n_p._wmi_query = _no_wmi\n";
 function installPyFix() {
   if (!IS_WIN) return;
   try {
@@ -61,21 +61,7 @@ const GITIGNORE_LINES = [".feature-video-studio/tmp/", ".feature-video-studio/ou
 const MIN_NODE = 18;
 /** Arquivos internos da skill: sempre atualizados (nunca viram ".fv-new"). */
 const MANAGED_FILE = /^scripts\//;
-const SKIP_COPY = new Set(["node_modules", ".venv", ".pydeps", "tmp", "out", "__pycache__", ".remotion"]);
-const EMPTY_MANIFEST = {
-  fps: 30,
-  width: 1920,
-  height: 1080,
-  viewportWidth: 1280,
-  viewportHeight: 720,
-  transitionFrames: 0,
-  featureTitle: "Nenhum video gerado ainda",
-  featureSubtitle: "Rode /feature-video (ou npm run smoke) para gerar o manifesto",
-  changesSummary: [],
-  acceptanceCriteria: [],
-  scenes: [],
-};
-
+const SKIP_COPY = new Set(["node_modules", ".venv", ".pydeps", "tmp", "out", "__pycache__"]);
 /* ------------------------------------------------------------------ */
 /* utilitarios                                                         */
 /* ------------------------------------------------------------------ */
@@ -153,11 +139,22 @@ function liveAsync(cmd, args, opts = {}) {
     const child = useShell
       ? spawn([cmd, ...args.map(quote)].join(" "), { stdio: "inherit", windowsHide: true, ...opts, shell: true })
       : spawn(cmd, args, { stdio: "inherit", windowsHide: true, ...opts });
+    const timer =
+      opts.limitMin &&
+      setTimeout(() => {
+        out(`\n[erro] passou de ${opts.limitMin} min e foi interrompido: isso nao e normal, algo travou. Leia a ultima mensagem acima e corrija a causa; nao troque de ferramenta. (FV_STEP_LIMIT_MIN muda o limite)`);
+        if (IS_WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+        else child.kill("SIGTERM"); // o tsx repassa ao processo da etapa
+      }, opts.limitMin * 60_000);
     child.on("error", (e) => {
+      clearTimeout(timer);
       out(`   ! falhou ao iniciar ${cmd}: ${e.message}`);
       resolve(1);
     });
-    child.on("close", (code) => resolve(code ?? 1));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve(code ?? 1);
+    });
   });
 }
 
@@ -284,70 +281,37 @@ function edgeTtsVersion(runner) {
   return r.status === 0 ? firstLine(r.stdout) : null;
 }
 
-/** FFmpeg/FFprobe embutidos no Remotion (@remotion/compositor-*), com fallback para o PATH. */
+/** Pastas de pacotes do Python do estudio (.venv ou .pydeps). */
+function sitePackages(studioDir) {
+  const lib = path.join(studioDir, ".venv", "lib");
+  const posix = !IS_WIN && exists(lib) ? fs.readdirSync(lib).map((n) => path.join(lib, n, "site-packages")) : [];
+  return [path.join(studioDir, ".venv", "Lib", "site-packages"), ...posix, path.join(studioDir, ".pydeps")];
+}
+
+/** Faz uma montagem minima com os mesmos filtros e codec do render: existir nao basta, ha FFmpeg sem x264. */
+const mediaTested = new Set(); // so os aprovados: o setup pode consertar o que falhou
+function mediaWorks(ffmpeg) {
+  if (mediaTested.has(ffmpeg)) return true;
+  const graph = "[0:v]format=yuv420p,loop=-1:1:0,settb=1/30,setpts=N,crop=32:32:0:0,split[a][b];[a]fps=30,tpad=stop=-1:stop_mode=clone[c];[c][b]xstack=inputs=2:layout=0_0|32_0[d];[1:v]format=yuva420p[e];[d][e]overlay=0:0,drawbox=w=2:h=2:t=fill[v]";
+  const args = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30:d=0.1", "-f", "lavfi", "-i", "color=s=16x16:r=30:d=0.1", "-filter_complex", graph, "-map", "[v]", "-frames:v", "3", "-c:v", "libx264", "-bsf:v", "setts=duration=1/(30*TB)", "-f", "null", "-"];
+  if (sh(ffmpeg, args, { timeout: 30_000 }).status !== 0) return false;
+  mediaTested.add(ffmpeg);
+  return true;
+}
+
+/**
+ * O FFmpeg do video: FV_FFMPEG, o completo que o setup instala no estudio (imageio-ffmpeg) ou o do sistema, o
+ * primeiro que de fato monta um video. Sem nenhum, nada roda: nao existe motor alternativo (era o que levava horas).
+ */
 function resolveMedia(studioDir) {
-  const base = path.join(studioDir, "node_modules", "@remotion");
-  const ext = IS_WIN ? ".exe" : "";
-  if (exists(base)) {
-    for (const name of fs.readdirSync(base).filter((n) => n.startsWith("compositor-"))) {
-      const ffmpeg = path.join(base, name, `ffmpeg${ext}`);
-      const ffprobe = path.join(base, name, `ffprobe${ext}`);
-      if (exists(ffmpeg) && exists(ffprobe)) return { ffmpeg, ffprobe, source: `Remotion (${name})` };
-    }
+  const found = process.env.FV_FFMPEG ? [{ ffmpeg: process.env.FV_FFMPEG, source: "FV_FFMPEG" }] : [];
+  for (const site of sitePackages(studioDir)) {
+    const dir = path.join(site, "imageio_ffmpeg", "binaries");
+    const name = exists(dir) && fs.readdirSync(dir).find((n) => n.startsWith("ffmpeg-"));
+    if (name) found.push({ ffmpeg: path.join(dir, name), source: "do estudio" });
   }
-  const sys = sh("ffprobe", ["-version"]);
-  if (sys.status === 0) return { ffmpeg: "ffmpeg", ffprobe: "ffprobe", source: "PATH do sistema" };
-  return null;
-}
-
-function playwrightCacheDir() {
-  const env = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  if (env && env !== "0") return env;
-  if (IS_WIN) return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright");
-  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
-  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "ms-playwright");
-}
-
-function findFile(dir, names, depth = 3) {
-  if (depth < 0 || !exists(dir)) return null;
-  let entries = [];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  for (const e of entries) if (e.isFile() && names.includes(e.name)) return path.join(dir, e.name);
-  for (const e of entries) {
-    if (e.isDirectory()) {
-      const hit = findFile(path.join(dir, e.name), names, depth - 1);
-      if (hit) return hit;
-    }
-  }
-  return null;
-}
-
-/** Chrome Headless Shell baixado pelo Playwright (reaproveitado pelo Remotion se o download dele falhar). */
-function playwrightHeadlessShell() {
-  const cache = playwrightCacheDir();
-  if (!exists(cache)) return null;
-  const dirs = fs
-    .readdirSync(cache)
-    .filter((n) => n.startsWith("chromium_headless_shell-"))
-    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
-  for (const d of dirs) {
-    const hit = findFile(path.join(cache, d), ["chrome-headless-shell", "chrome-headless-shell.exe", "headless_shell", "headless_shell.exe"]);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-function remotionBrowser(ctx) {
-  if (process.env.REMOTION_BROWSER_EXECUTABLE) return { ok: exists(process.env.REMOTION_BROWSER_EXECUTABLE), detail: "REMOTION_BROWSER_EXECUTABLE" };
-  const own = findFile(path.join(ctx.studioDir, "node_modules", ".remotion", "chrome-headless-shell"), ["chrome-headless-shell", "chrome-headless-shell.exe", "headless_shell", "headless_shell.exe"], 4);
-  if (own) return { ok: true, detail: "Chrome Headless Shell do Remotion" };
-  const state = loadState(ctx);
-  if (state.remotionBrowser && exists(state.remotionBrowser)) return { ok: true, detail: "reaproveitando o do Playwright" };
-  return { ok: false, detail: "nao baixado" };
+  found.push({ ffmpeg: "ffmpeg", source: "do sistema" });
+  return found.find((m) => mediaWorks(m.ffmpeg)) ?? null;
 }
 
 function chromiumLaunchTest(ctx) {
@@ -367,6 +331,8 @@ function chromiumLaunchTest(ctx) {
 /* doctor                                                              */
 /* ------------------------------------------------------------------ */
 
+const hasNodeModules = (ctx) => ["tsx", "playwright"].every((n) => exists(path.join(ctx.studioDir, "node_modules", n, "package.json")));
+
 function collectChecks(ctx, { quick = false } = {}) {
   const checks = [];
   const add = (key, ok, label, detail, level = ok ? "ok" : "setup", fix = "") => checks.push({ key, ok, label, detail, level, fix });
@@ -379,13 +345,13 @@ function collectChecks(ctx, { quick = false } = {}) {
     add("studio", false, "Estudio do projeto", `primeira execucao: ${ctx.studioDir} ainda nao existe`);
   } else if (tVer && sVer !== tVer) {
     add("studio", false, "Estudio do projeto", `v${sVer} instalada, skill traz v${tVer} (atualizar)`);
+  } else if (changedScripts(ctx).length) {
+    add("studio", false, "Estudio do projeto", `scripts diferentes dos da skill: ${changedScripts(ctx).join(", ")} (restaurar)`);
   } else {
     add("studio", true, "Estudio do projeto", `v${sVer}`);
   }
-  const hasModules = exists(path.join(ctx.studioDir, "node_modules", "remotion", "package.json")) && exists(path.join(ctx.studioDir, "node_modules", "playwright", "package.json"));
+  const hasModules = hasNodeModules(ctx);
   add("npm", hasModules, "Dependencias npm", hasModules ? "instaladas" : "faltando");
-  const media = hasModules ? resolveMedia(ctx.studioDir) : null;
-  add("ffmpeg", !!media, "FFmpeg/FFprobe", media ? media.source : "faltando (vem com as dependencias npm)");
   const sysPy = findSystemPython();
   const runner = pythonRunner(ctx.studioDir);
   const edge = edgeTtsVersion(runner);
@@ -396,13 +362,14 @@ function collectChecks(ctx, { quick = false } = {}) {
   } else {
     add("python", false, "Python + edge-tts", `Python ${sysPy.version} ok, edge-tts ainda nao instalado`);
   }
+  const media = resolveMedia(ctx.studioDir);
+  // com o Python pronto e sem FFmpeg, este sistema nao tem o binario pronto do pacote: so instalando no sistema
+  add("ffmpeg", !!media, "FFmpeg", media ? `${media.source}, montagem testada` : "faltando ou incompleto (sem x264 ou filtros)", media ? "ok" : edge && loadState(ctx).ffmpegTried ? "system" : "setup", "instale o FFmpeg do sistema (ex.: apk add ffmpeg, pkg install ffmpeg)");
   if (hasModules && !quick) {
     const t = chromiumLaunchTest(ctx);
     if (t.ok) add("chromium", true, "Chromium (Playwright)", t.version);
     else if (t.missingLibs && process.platform === "linux") add("chromium", false, "Chromium (Playwright)", "faltam bibliotecas do Linux", "system", "node <FV> install-system chromium-deps");
     else add("chromium", false, "Chromium (Playwright)", t.error || "nao instalado");
-    const rb = remotionBrowser(ctx);
-    add("remotion-browser", rb.ok, "Navegador do Remotion", rb.detail);
   } else if (!hasModules) {
     add("chromium", false, "Chromium (Playwright)", "depois das dependencias npm");
   }
@@ -457,7 +424,9 @@ function printDoctor(ctx, checks, status) {
         ? "perguntar ao usuario qual voz usar (ver SKILL.md, Passo 1)"
         : "tudo pronto: siga o protocolo da skill"
       : status === "NEEDS_SYSTEM"
-        ? `pedir permissao ao usuario e rodar: node ${fv} install-system ${sys.includes("python") ? "python" : "chromium-deps"}`
+        ? sys[0] === "ffmpeg"
+          ? "pedir permissao ao usuario e instalar o FFmpeg do sistema"
+          : `pedir permissao ao usuario e rodar: node ${fv} install-system ${sys.includes("python") ? "python" : "chromium-deps"}`
         : `node ${fv} setup`;
   out(`STATUS: ${status}`);
   out(`NEXT: ${next}`);
@@ -487,6 +456,15 @@ function listTemplateFiles(dir, base = dir) {
 }
 
 /** Copia/atualiza o template sem destruir personalizacoes: arquivo editado pelo usuario ganha um <arquivo>.fv-new. */
+/** Scripts do estudio diferentes dos da skill (versao antiga ou editados): trocariam o motor do video sem aviso. */
+function changedScripts(ctx) {
+  if (!ctx.templateDir) return [];
+  const files = listTemplateFiles(ctx.templateDir).map((rel) => [rel, path.join(ctx.templateDir, rel)]);
+  files.push([path.join("scripts", "fv.mjs"), path.join(ctx.skillDir, "scripts", "fv.mjs")]);
+  const same = (a, b) => exists(a) && sha(fs.readFileSync(a)) === sha(fs.readFileSync(b));
+  return files.filter(([rel, src]) => MANAGED_FILE.test(rel.split(path.sep).join("/")) && !same(path.join(ctx.studioDir, rel), src)).map(([rel]) => rel);
+}
+
 function syncTemplate(ctx) {
   const state = loadState(ctx);
   const prev = state.files ?? {};
@@ -509,10 +487,6 @@ function syncTemplate(ctx) {
     if (exists(dest)) {
       const current = sha(fs.readFileSync(dest));
       if (current === hash) continue;
-      if (key === "src/manifest.json") {
-        next[key] = prev[key] ?? hash; // gerado pelo sync: nunca sobrescrever
-        continue;
-      }
       if (prev[key] && current !== prev[key] && !MANAGED_FILE.test(key)) {
         fs.writeFileSync(`${dest}.fv-new`, content); // usuario editou: preserva e entrega a versao nova ao lado
         conflicts.push(key);
@@ -524,9 +498,22 @@ function syncTemplate(ctx) {
     fs.writeFileSync(dest, content);
     written++;
   }
-  for (const d of ["public/assets/clips", "public/assets/audio", "tmp/raw", "tmp/clips", "tmp/audio", "out"]) {
-    fs.mkdirSync(path.join(ctx.studioDir, d), { recursive: true });
+  // arquivos de versoes antigas que nao existem mais: some o que a skill escreveu, guarda ao lado o que foi editado
+  for (const key of Object.keys(prev).filter((k) => !(k in next))) {
+    const dest = path.join(ctx.studioDir, key);
+    if (!exists(dest)) continue;
+    if (key === "src/manifest.json" || MANAGED_FILE.test(key) || sha(fs.readFileSync(dest)) === prev[key]) fs.rmSync(dest);
+    else {
+      fs.renameSync(dest, `${dest}.fv-old`);
+      conflicts.push(`${key}.fv-old`);
+    }
   }
+  for (const d of ["public/assets/clips", "public/assets/audio", "tmp/clips"]) fs.rmSync(path.join(ctx.studioDir, d), { recursive: true, force: true });
+  for (const d of ["src/components", "public/assets", "public"]) {
+    const dir = path.join(ctx.studioDir, d);
+    if (exists(dir) && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
+  }
+  for (const d of ["tmp/raw", "tmp/audio", "out"]) fs.mkdirSync(path.join(ctx.studioDir, d), { recursive: true });
   return { files: next, written, conflicts };
 }
 
@@ -540,20 +527,21 @@ function ensureGitignore(ctx) {
   return true;
 }
 
-function npmInstall(ctx, state) {
+async function npmInstall(ctx, state) {
   const lock = path.join(ctx.studioDir, "package-lock.json");
   const lockHash = exists(lock) ? sha(fs.readFileSync(lock)) : null;
-  const hasModules = exists(path.join(ctx.studioDir, "node_modules", "remotion", "package.json"));
-  if (hasModules && state.lockHash && state.lockHash === lockHash) {
+  if (hasNodeModules(ctx) && state.lockHash && state.lockHash === lockHash) {
     out("   dependencias npm ja instaladas");
     return { ok: true, lockHash };
   }
   const args = [lockHash ? "ci" : "install", "--no-audit", "--no-fund", "--loglevel=error"];
-  const code = live("npm", args, { cwd: ctx.studioDir, shell: true });
+  const code = await liveAsync("npm", args, { cwd: ctx.studioDir, shell: true });
   return { ok: code === 0, lockHash };
 }
 
-function ensureEdgeTts(ctx) {
+const PY_PACKAGES = ["edge-tts", "imageio-ffmpeg"]; // voz gratuita + FFmpeg completo
+
+async function ensurePython(ctx) {
   const studio = ctx.studioDir;
   const sys = findSystemPython();
   if (!sys) return { ok: false, system: "python", detail: "Python 3.9+ nao encontrado" };
@@ -569,17 +557,19 @@ function ensureEdgeTts(ctx) {
     }
   }
   if (exists(vpy)) {
-    const code = live(vpy, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "pip", "edge-tts"]);
+    const code = await liveAsync(vpy, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", ...PY_PACKAGES]);
+    // pacote instalado com o binario estragado (download cortado, antivirus): o pip acha que esta tudo certo
+    if (code === 0 && !resolveMedia(studio)) await liveAsync(vpy, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--force-reinstall", "--no-deps", "imageio-ffmpeg"]);
     if (code === 0 && edgeTtsVersion({ cmd: vpy, args: [], env: {} })) return { ok: true, mode: "venv" };
   }
   // Alternativa 1: pip do sistema instalando numa pasta local (sem venv)
   const pydeps = path.join(studio, ".pydeps");
-  const pipCode = live(sys.cmd, [...sys.args, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "--target", pydeps, "edge-tts"]);
+  const pipCode = await liveAsync(sys.cmd, [...sys.args, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "--target", pydeps, ...PY_PACKAGES]);
   if (pipCode === 0 && edgeTtsVersion({ cmd: sys.cmd, args: sys.args, env: { PYTHONPATH: withPyPath(pydeps) } })) return { ok: true, mode: "pydeps" };
   // Alternativa 2: uv (se existir)
   if (sh("uv", ["--version"]).status === 0) {
     live("uv", ["venv", venvDir, "--python", sys.executable], { cwd: studio });
-    live("uv", ["pip", "install", "--python", vpy, "edge-tts"], { cwd: studio });
+    live("uv", ["pip", "install", "--python", vpy, ...PY_PACKAGES], { cwd: studio });
     if (edgeTtsVersion({ cmd: vpy, args: [], env: {} })) return { ok: true, mode: "venv (uv)" };
   }
   return {
@@ -603,20 +593,7 @@ function ensureChromium(ctx) {
   return { ok: false, detail: t.error };
 }
 
-function ensureRemotionBrowser(ctx) {
-  if (process.env.REMOTION_BROWSER_EXECUTABLE) return { ok: true, path: null };
-  const cli = path.join(ctx.studioDir, "node_modules", "@remotion", "cli", "remotion-cli.js");
-  const code = live(process.execPath, [cli, "browser", "ensure"], { cwd: ctx.studioDir });
-  if (code === 0 && remotionBrowser(ctx).ok) return { ok: true, path: null };
-  const fallback = playwrightHeadlessShell();
-  if (fallback) {
-    out(`   download do Remotion indisponivel: usando o Chrome Headless Shell do Playwright (${fallback})`);
-    return { ok: true, path: fallback };
-  }
-  return { ok: false, path: null };
-}
-
-function setup(ctx, opts) {
+async function setup(ctx, opts) {
   if (!ctx.templateDir || !exists(ctx.templateDir)) {
     out("Template do estudio nao encontrado: rode o setup pelo fv.mjs da skill (pasta da skill/scripts/fv.mjs).");
     return 1;
@@ -628,8 +605,7 @@ function setup(ctx, opts) {
   const firstRun = !exists(path.join(ctx.studioDir, "package.json"));
   out(firstRun ? "\n/feature-video :: PRIMEIRA EXECUCAO neste projeto - preparando tudo (alguns minutos na 1a vez)" : "\n/feature-video :: verificando e atualizando o estudio");
   out(`  projeto: ${ctx.projectRoot}`);
-  const steps = [];
-  const step = (n, title) => out(`\n[${n}/6] ${title}`);
+  const step = (n, title) => out(`\n[${n}/3] ${title}`);
 
   step(1, "Estudio .feature-video-studio/");
   fs.mkdirSync(ctx.studioDir, { recursive: true });
@@ -637,38 +613,22 @@ function setup(ctx, opts) {
   saveState(ctx, { skillDir: ctx.skillDir, files: synced.files });
   out(`   ${synced.written} arquivo(s) copiado(s)/atualizado(s)`);
   if (synced.conflicts.length) out(`   ! arquivos que voce personalizou foram mantidos; versao nova ao lado (.fv-new): ${synced.conflicts.join(", ")}`);
-  if (!exists(path.join(ctx.studioDir, "src", "manifest.json"))) writeJson(path.join(ctx.studioDir, "src", "manifest.json"), EMPTY_MANIFEST);
   if (ensureGitignore(ctx)) out("   .gitignore do projeto atualizado");
 
-  step(2, "Dependencias npm (Remotion, Playwright, TypeScript)");
-  const npmRes = npmInstall(ctx, loadState(ctx));
-  steps.push(["npm", npmRes.ok]);
+  step(2, "Dependencias, ao mesmo tempo: npm (Playwright, TypeScript) e Python (edge-tts, FFmpeg)");
+  const [npmRes, py] = await Promise.all([npmInstall(ctx, loadState(ctx)), ensurePython(ctx)]);
+  out(py.ok ? `   edge-tts pronto (${py.mode})` : `   !! ${py.detail}`);
+  const media = resolveMedia(ctx.studioDir);
+  out(media ? `   FFmpeg ${media.source}` : "   !! FFmpeg nao encontrado");
   if (!npmRes.ok) {
     out("\n!! npm falhou. Verifique a internet/proxy do npm e rode o setup de novo.");
     return 1;
   }
-  saveState(ctx, { lockHash: npmRes.lockHash });
+  saveState(ctx, { lockHash: npmRes.lockHash, ffmpegTried: py.ok });
 
-  step(3, "FFmpeg/FFprobe");
-  const media = resolveMedia(ctx.studioDir);
-  out(media ? `   ${media.source}` : "   ! nao encontrado");
-  steps.push(["ffmpeg", !!media]);
-
-  step(4, "Python + edge-tts (voz gratuita)");
-  const py = ensureEdgeTts(ctx);
-  out(py.ok ? `   edge-tts pronto (${py.mode})` : `   !! ${py.detail}`);
-  steps.push(["python", py.ok, py.system]);
-
-  step(5, "Chromium do Playwright (gravacao)");
+  step(3, "Chromium do Playwright (gravacao e render)");
   const chromium = ensureChromium(ctx);
   out(chromium.ok ? `   ok (${chromium.detail})` : `   !! ${chromium.detail}`);
-  steps.push(["chromium", chromium.ok, chromium.system]);
-
-  step(6, "Navegador do Remotion (render)");
-  const rb = ensureRemotionBrowser(ctx);
-  if (rb.path) saveState(ctx, { remotionBrowser: rb.path });
-  out(rb.ok ? "   ok" : "   !! nao foi possivel obter um navegador para o render");
-  steps.push(["remotion", rb.ok]);
 
   const tVer = templateVersion(ctx);
   saveState(ctx, {
@@ -742,7 +702,7 @@ function installSystem(ctx, what) {
 
 function mediaEnv(ctx) {
   const media = resolveMedia(ctx.studioDir);
-  return media ? { FV_FFMPEG: media.ffmpeg, FV_FFPROBE: media.ffprobe } : {};
+  return media ? { FV_FFMPEG: media.ffmpeg } : {};
 }
 
 const pidAlive = (pid) => {
@@ -756,18 +716,20 @@ const pidAlive = (pid) => {
 
 /**
  * Confere o storyboard ANTES da narracao/gravacao (falha rapido, sem gastar minutos): campos basicos,
- * cobertura dos criterios, narracao curta (ate 30 palavras) e trechos por "|" com pontuacao antes do "|".
+ * abertura com antes e depois, cobertura e apresentacao dos criterios, tamanho das falas e trechos por "|" com pontuacao antes do "|".
  * A sincronia fina (beats, provas, silencio) e conferida no `run sync`.
  */
 function storyboardProblems(sb) {
   if (!sb || typeof sb !== "object") return ["storyboard.json invalido ou ausente"];
   const problems = [];
-  for (const key of ["featureTitle", "featureSubtitle", "appUrl", "changesSummary", "acceptanceCriteria", "scenes"]) {
+  for (const key of ["featureTitle", "featureSubtitle", "appUrl", "before", "after", "changesSummary", "acceptanceCriteria", "scenes"]) {
     if (sb[key] === undefined) problems.push(`falta o campo "${key}"`);
   }
   if (!Array.isArray(sb.scenes) || !sb.scenes.length) return [...problems, "sem cenas"];
   const criteria = new Set((sb.acceptanceCriteria ?? []).map((c) => c.id));
   const ids = new Set();
+  const presented = new Set();
+  if (sb.scenes[0]?.type !== "intro") problems.push("a primeira cena precisa ser a abertura (type intro)");
   for (const s of sb.scenes) {
     if (!s || !s.id) { problems.push("cena sem id"); continue; }
     if (ids.has(s.id)) problems.push(`id de cena duplicado: ${s.id}`);
@@ -775,13 +737,24 @@ function storyboardProblems(sb) {
     if (!["intro", "demo", "outro"].includes(s.type)) problems.push(`${s.id}: type invalido "${s.type}"`);
     if (s.criterionId && !criteria.has(s.criterionId)) problems.push(`${s.id}: criterionId "${s.criterionId}" nao existe em acceptanceCriteria`);
     if (s.type === "demo" && !s.criterionId) problems.push(`${s.id}: cena demo precisa de criterionId`);
-    const narration = String(s.narration ?? "").replace(/\|/g, " ");
-    const words = narration.split(/\s+/).filter(Boolean).length;
-    if (!words) problems.push(`${s.id}: narracao vazia`);
-    if (words > 30) problems.push(`${s.id}: narracao com ${words} palavras (maximo 30): encurte ou divida em duas cenas`);
+    const count = (t) => String(t ?? "").split(/[\s|]+/).filter(Boolean).length;
+    const size = (what, n, min, max, hint) => {
+      if (n < min || n > max) problems.push(`${s.id}: ${what} com ${n} palavras (de ${min} a ${max}): ${hint}`);
+    };
+    if (s.type === "intro") size("abertura", count(s.narration), 25, 90, "resuma como era antes, como ficou e o objetivo da mudanca");
+    if (s.type === "demo") size("narracao", count(s.narration), 8, 80, "diga onde clicar, o que digitar e o que acontece; se passar disso, divida em duas cenas");
+    if (s.type === "outro") size("encerramento", count(s.narration), 5, 45, "feche em uma ou duas frases");
+    if (s.type === "demo" && !presented.has(s.criterionId)) {
+      presented.add(s.criterionId);
+      size('apresentacao do criterio (campo "opening")', count(s.opening), 12, 50, "explique o que vai ser validado, o que deve (ou nao deve mais) acontecer e por qual regra");
+      if (s.opening && !/[.!?…]$/.test(String(s.opening).trim())) problems.push(`${s.id}: "opening" precisa terminar em ponto`);
+    } else if (s.opening) problems.push(`${s.id}: "opening" so vale na primeira cena demo de cada criterio`);
     if (s.type === "demo") {
       const phrases = String(s.narration ?? "").split("|").map((x) => x.trim()).filter(Boolean);
       if (phrases.length < 2) problems.push(`${s.id}: narracao sem "|": divida em trechos (cada "|" vira um rec.beat())`);
+      phrases.forEach((ph, i) => {
+        if (count(ph) > 30) problems.push(`${s.id}: trecho ${i + 1} com ${count(ph)} palavras (maximo 30): divida com "|" + rec.beat()`);
+      });
       phrases.slice(0, -1).forEach((ph, i) => {
         if (!/[.,:;!?…]$/.test(ph)) problems.push(`${s.id}: trecho ${i + 1} "...${ph.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto`);
       });
@@ -848,26 +821,57 @@ async function runTtsNow(ctx, extra) {
 
 function clean(ctx, all) {
   const studio = ctx.studioDir;
-  for (const d of ["tmp/raw", "tmp/audio", "tmp/clips", "out", "out/prints", "public/assets/clips", "public/assets/audio"]) {
+  for (const d of ["tmp/raw", "tmp/audio", "tmp/render", "out"]) {
     const dir = path.join(studio, d);
     if (exists(dir)) for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
   }
   if (all && exists(path.join(studio, "tmp"))) {
     for (const n of fs.readdirSync(path.join(studio, "tmp"))) {
-      if (!["raw", "audio", "clips"].includes(n)) fs.rmSync(path.join(studio, "tmp", n), { recursive: true, force: true });
+      if (!["raw", "audio"].includes(n)) fs.rmSync(path.join(studio, "tmp", n), { recursive: true, force: true });
     }
   }
-  writeJson(path.join(studio, "src", "manifest.json"), EMPTY_MANIFEST);
-  out(`[clean] midias geradas removidas${all ? " (inclusive storyboard e script de gravacao)" : ""}; manifesto zerado.`);
+  fs.rmSync(path.join(studio, "tmp", "manifest.json"), { force: true });
+  out(`[clean] midias geradas removidas${all ? " (inclusive storyboard e script de gravacao)" : ""}.`);
   return 0;
 }
 
-const RUN_STEPS = ["tts", "record", "prints", "sync", "typecheck", "render", "studio", "smoke", "clean", "all", "video"];
-const PIPELINE = [
-  ["prints", "Prints de cada criterio de aceite"],
-  ["sync", "Sincronizacao audio x video"],
-  ["render", "Render do MP4 (Full HD)"],
-];
+/** Etapas que sao um script do estudio, rodado direto (o `npm run` so somava tempo de partida). */
+const STEP_SCRIPT = {
+  record: "tmp/record_feature.ts",
+  prints: "scripts/build_prints.ts",
+  sync: "scripts/build_manifest.ts",
+  render: "scripts/render.ts",
+  test: "scripts/test_timeline.ts",
+  smoke: "scripts/smoke_test.ts",
+};
+const RUN_STEPS = ["all", "video", "tts", "clean", "typecheck", ...Object.keys(STEP_SCRIPT)];
+
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
+
+/**
+ * Assinatura do codigo do app (commit + mudancas locais): com ela igual, a gravacao de uma cena continua valendo.
+ * null (sempre regrava) para app remoto ou projeto sem git, onde nao da para saber se o app mudou.
+ */
+function appState(ctx) {
+  const url = String(readJson(path.join(ctx.studioDir, "tmp", "storyboard.json"))?.appUrl ?? "");
+  if (!url.startsWith("file:") && !LOCAL_HOSTS.includes(URL.canParse?.(url) ? new URL(url).hostname : "")) return null;
+  const git = (...args) => spawnSync("git", [...args, "--", ":/", `:(top,exclude,glob)**/${STUDIO_DIRNAME}/**`], { cwd: ctx.projectRoot, windowsHide: true, maxBuffer: 1 << 28 });
+  const head = sh("git", ["rev-parse", "HEAD"], { cwd: ctx.projectRoot });
+  const diff = git("diff", "HEAD", "--binary");
+  const untracked = git("ls-files", "--others", "--exclude-standard", "-z");
+  if (head.status || diff.status || untracked.status) return null;
+  const h = crypto.createHash("sha256").update(`${head.stdout}${url}`).update(diff.stdout);
+  for (const rel of String(untracked.stdout).split("\0").filter(Boolean)) {
+    const file = path.join(ctx.projectRoot, rel);
+    try {
+      const st = fs.statSync(file);
+      h.update(rel).update(st.size > 5e6 ? `${st.size}:${st.mtimeMs}` : fs.readFileSync(file));
+    } catch {
+      h.update(rel);
+    }
+  }
+  return h.digest("hex");
+}
 
 function fmtSec(sec) {
   const s = Math.round(sec);
@@ -897,7 +901,7 @@ async function ensureAppRunning(ctx) {
   } catch {
     return { ok: true };
   }
-  if (!["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(host)) return { ok: true }; // app remoto: o record avisa
+  if (!LOCAL_HOSTS.includes(host)) return { ok: true }; // app remoto: o record avisa
   const pkg = readJson(path.join(ctx.projectRoot, "package.json"));
   const script = ["dev", "start", "serve"].find((n) => pkg?.scripts?.[n]);
   if (!script) return { ok: true };
@@ -952,7 +956,7 @@ function voiceGate(ctx) {
   return 0;
 }
 
-/** Um comando, video inteiro: (tts || record) -> prints -> sync -> render, com resumo final amigavel. */
+/** Um comando, video inteiro: (tts || record) -> (prints || sync -> render), com resumo final amigavel. */
 async function runAll(ctx, extra, opts) {
   const t0 = Date.now();
   const sb = path.join(ctx.studioDir, "tmp", "storyboard.json");
@@ -974,7 +978,7 @@ async function runAll(ctx, extra, opts) {
     out("  (as etapas anteriores ficam em cache: so o que mudou e refeito)");
     return code;
   };
-  out(`\n━━ 1/${PIPELINE.length + 1} Narracao (${voiceLabel()}) + gravacao dos criterios no app real, ao mesmo tempo ━━`);
+  out(`\n━━ 1/2 Narracao (${voiceLabel()}) + gravacao dos criterios no app real, ao mesmo tempo ━━`);
   const app = await ensureAppRunning(ctx);
   if (!app.ok) {
     out(`✗ ${app.detail}`);
@@ -993,22 +997,28 @@ async function runAll(ctx, extra, opts) {
   let recCode;
   let ttsCode;
   try {
-    [ttsCode, recCode] = await Promise.all([timed("voz", () => runTts(ctx, [])), timed("gravacao", () => run(ctx, "record", [], opts))]);
+    [ttsCode, recCode] = await Promise.all([timed("voz", () => runTts(ctx, [])), timed("gravacao", () => run(ctx, "record", [], opts, { FV_RECORD_REUSE: "1" }))]);
   } finally {
     app.stop?.();
   }
   if (ttsCode !== 0) return stop("tts", ttsCode);
   if (recCode !== 0) return stop("record", recCode);
-  for (const [i, [step, title]] of PIPELINE.entries()) {
-    out(`\n━━ ${i + 2}/${PIPELINE.length + 1} ${title} ━━`);
-    const code = await timed(step, () => run(ctx, step, step === "sync" ? extra : [], opts));
-    if (code !== 0) return stop(step, code);
-  }
+  out("\n━━ 2/2 Prints de cada criterio + montagem do MP4 (Full HD) ━━");
+  const video = async () => {
+    for (const step of ["sync", "render"]) {
+      const code = await timed(step, () => run(ctx, step, step === "sync" ? extra : [], opts));
+      if (code !== 0) return [step, code];
+    }
+    return null;
+  };
+  const [failed, printsCode] = await Promise.all([video(), timed("prints", () => run(ctx, "prints", [], opts))]);
+  if (failed) return stop(...failed);
+  if (printsCode !== 0) return stop("prints", printsCode);
   timings.total = Math.round((Date.now() - t0) / 100) / 10;
   writeJson(path.join(ctx.studioDir, "out", "timings.json"), { ...timings, at: new Date().toISOString(), engine: voiceQuick().engine, threads: os.cpus().length });
-  const manifest = readJson(path.join(ctx.studioDir, "src", "manifest.json")) ?? {};
+  const manifest = readJson(path.join(ctx.studioDir, "tmp", "manifest.json")) ?? {};
   const mp4 = path.join(ctx.studioDir, "out", "feature-demo.mp4");
-  const frames = (manifest.scenes ?? []).reduce((a, s) => a + s.durationInFrames, 0) - Math.max(0, (manifest.scenes?.length ?? 1) - 1) * (manifest.transitionFrames ?? 12);
+  const frames = (manifest.scenes ?? []).reduce((a, s) => a + s.durationInFrames, 0);
   out("\n────────────────────────────────────────────────────────────");
   out("  ✅ VIDEO PRONTO");
   out("────────────────────────────────────────────────────────────");
@@ -1021,13 +1031,26 @@ async function runAll(ctx, extra, opts) {
   return 0;
 }
 
-async function run(ctx, stepName, extra, opts) {
+/** Muito acima do normal ate em PC fraco (4 threads: render 1min25 para 4 min de video): passou disso, travou. */
+const STEP_LIMIT_MIN = { record: 30, prints: 10, sync: 5, render: 20 };
+
+/** Antes de qualquer etapa: estudio antigo, editado ou sem FFmpeg e consertado sozinho, sem depender do agente. */
+async function runRepaired(ctx, args, opts) {
+  const broken = !hasNodeModules(ctx) || !resolveMedia(ctx.studioDir) || changedScripts(ctx).length > 0;
+  if (!broken || !ctx.templateDir || process.env.FV_REPAIRED) return run(ctx, args[0], args.slice(1), opts);
+  out("Estudio desatualizado, alterado ou incompleto: preparando de novo antes de continuar.");
+  const code = await setup(ctx, opts);
+  if (code !== 0) return code;
+  return live(process.execPath, [path.join(ctx.studioDir, "scripts", "fv.mjs"), "run", ...args, ...(opts.all ? ["--all"] : [])], { cwd: ctx.projectRoot, env: { ...process.env, FV_REPAIRED: "1" } });
+}
+
+async function run(ctx, stepName, extra, opts, moreEnv = {}) {
   if (!RUN_STEPS.includes(stepName)) {
     out(`Etapa desconhecida "${stepName}". Use: ${RUN_STEPS.join(" | ")}`);
     return 1;
   }
-  if (!exists(path.join(ctx.studioDir, "node_modules", "remotion"))) {
-    out("O estudio ainda nao foi preparado neste projeto. Rode: node <pasta-da-skill>/scripts/fv.mjs setup");
+  if (!hasNodeModules(ctx) || !resolveMedia(ctx.studioDir)) {
+    out("O estudio nao esta pronto neste projeto (dependencias ou FFmpeg). O video so e montado com FFmpeg; nao use outra ferramenta. Rode: node <pasta-da-skill>/scripts/fv.mjs setup");
     return 2;
   }
   if (stepName === "all" || stepName === "video") return runAll(ctx, extra, opts);
@@ -1037,30 +1060,14 @@ async function run(ctx, stepName, extra, opts) {
     out("Falta tmp/record_feature.ts (escreva o roteiro de gravacao conforme o SKILL.md).");
     return 1;
   }
-  const env = { ...process.env, ...mediaEnv(ctx) };
-  const npm = (name, args = [], more = {}) => liveAsync("npm", ["run", name, ...(args.length ? ["--", ...args] : [])], { cwd: ctx.studioDir, shell: true, env: { ...env, ...more } });
-  // Este PC ja corrompeu quadros antes: vai direto no modo seguro (so no Remotion).
-  const safe = { FV_RENDER_SAFE: "1" };
-  const startSafe = stepName === "render" && (env.FV_RENDER_SAFE === "1" || loadState(ctx).renderSafe === true);
-  // Render rapido (FFmpeg + camadas) por padrao; FV_RENDER_ENGINE=remotion (ou args extras) usa o Remotion.
-  const fastRender = stepName === "render" && env.FV_RENDER_ENGINE !== "remotion" && extra.length === 0;
-  let code = await npm(fastRender ? "render" : stepName === "render" ? "render:remotion" : stepName, extra, startSafe && !fastRender ? safe : {});
-  if (fastRender && code !== 0) {
-    out("\n[render] render rapido indisponivel/falhou: usando o Remotion (mais lento)...");
-    code = await npm("render:remotion", [], startSafe ? safe : {});
+  const env = { ...process.env, ...mediaEnv(ctx), ...moreEnv };
+  if (stepName === "record") {
+    const state = appState(ctx);
+    if (state) env.FV_APP_STATE = state;
   }
-  if (stepName === "render" && code === 0 && !extra.length) {
-    // Nenhum video sai piscando sem aviso: todos os quadros sao conferidos.
-    let check = await npm("check");
-    if (check === 3 && !startSafe) {
-      out("\n[render] quadros piscando: renderizando de novo no Remotion em modo seguro (2 abas por vez, mais lento)...");
-      code = await npm("render:remotion", [], safe);
-      if (code === 0) check = await npm("check");
-      if (code === 0 && check === 0) saveState(ctx, { renderSafe: true });
-    }
-    if (code === 0 && check === 3) out("\n!! [render] ainda pisca no modo seguro: olhe os instantes acima no video.");
-    else if (code === 0) code = check;
-  }
+  const bin = (...p) => path.join(ctx.studioDir, "node_modules", ...p);
+  const cmd = stepName === "typecheck" ? [bin("typescript", "bin", "tsc"), "--noEmit"] : [bin("tsx", "dist", "cli.mjs"), STEP_SCRIPT[stepName]];
+  const code = await liveAsync(process.execPath, [...cmd, ...extra], { cwd: ctx.studioDir, env, limitMin: STEP_LIMIT_MIN[stepName] && (Number(process.env.FV_STEP_LIMIT_MIN) || STEP_LIMIT_MIN[stepName]) });
   if (stepName === "smoke" && code === 0 && !extra.includes("--reuse-audio")) {
     const now = new Date().toISOString();
     saveState(ctx, { smokePassedAt: now, edgeTtsVerifiedAt: now });
@@ -1639,7 +1646,7 @@ async function main() {
     case "install-system":
       return installSystem(ctx, rest[0]);
     case "run":
-      return run(ctx, rest[0], [...rest.slice(1), ...opts.passthrough], opts);
+      return runRepaired(ctx, [rest[0], ...rest.slice(1), ...opts.passthrough], opts);
     case "demo": {
       const demo = path.join(HERE, "demo_project.mjs");
       if (!exists(demo)) {
@@ -1653,7 +1660,7 @@ async function main() {
       // Faz o que faltar, na ordem: setup -> voz escolhida -> video completo.
       let status = summarize(collectChecks(ctx, { quick: true }));
       if (status !== "READY") {
-        const code = setup(ctx, opts);
+        const code = await setup(ctx, opts);
         if (code === 3) return code; // falta algo do sistema: o doctor ja disse o que pedir ao usuario
         status = summarize(collectChecks(ctx));
         if (status !== "READY") return code || 2;
@@ -1675,7 +1682,7 @@ async function main() {
       return voiceCommand(ctx, rest, opts);
     case "info": {
       const state = loadState(ctx);
-      out(JSON.stringify({ ...ctx, templateVersion: templateVersion(ctx), studioVersion: studioVersion(ctx), state: { ...state, files: undefined } }, null, 2));
+      out(JSON.stringify({ ...ctx, templateVersion: templateVersion(ctx), studioVersion: studioVersion(ctx), ffmpeg: resolveMedia(ctx.studioDir)?.ffmpeg ?? null, state: { ...state, files: undefined } }, null, 2));
       return 0;
     }
     default:
@@ -1684,7 +1691,7 @@ async function main() {
       out("  doctor             diagnostico e proximo passo");
       out("  setup              instala/atualiza o estudio do projeto");
       out("  run all            gera o video (narracao + gravacao em paralelo, prints, sync, render)");
-      out("  run <etapa>        tts | record | prints | sync | typecheck | render | studio | smoke | clean");
+      out("  run <etapa>        tts | record | prints | sync | render | typecheck | test | smoke | clean");
       out("  voice              voz dos videos: (abre o estudio) | record | use <nome> | status | clone <audio> | test | remove");
       out("  demo <pasta>       cria um projeto de exemplo para experimentar");
       out("\nOpcoes: --project <pasta>");

@@ -43,7 +43,10 @@ from typing import Any
 if sys.platform == "win32":  # WMI lenta em alguns Windows trava platform.machine() (e o import do torch) por ~80s
     import platform as _platform
 
-    _platform._wmi = None  # type: ignore[attr-defined]
+    def _no_wmi(*_a: Any) -> Any:
+        raise OSError("WMI desligada")
+
+    _platform._wmi_query = _no_wmi  # type: ignore[attr-defined]
 
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -97,6 +100,7 @@ NUM_STEP = 16  # teto de passos (fidelidade de referencia)
 STEP_SCHEDULE = (10, 14, 16)
 MAX_CER = 0.04  # tolerancia da conferencia (com acentos); acima disso a cena e refeita
 TRIES = 3
+SPEED = 0.95  # um pouco mais calmo que a gravacao de referencia: quem assiste acompanha a tela junto
 
 
 def log(msg: str) -> None:
@@ -392,39 +396,125 @@ def speech_bounds(a: Any, sr: int) -> tuple[float, float]:
     return idx[0] * hop / sr, (idx[-1] + 1) * hop / sr
 
 
-_UN = "zero um dois tres quatro cinco seis sete oito nove dez onze doze treze catorze quinze dezesseis dezessete dezoito dezenove".split()
+_UN = "zero um dois três quatro cinco seis sete oito nove dez onze doze treze catorze quinze dezesseis dezessete dezoito dezenove".split()
 _DEZ = "_ _ vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split()
 _CEM = "_ cento duzentos trezentos quatrocentos quinhentos seiscentos setecentos oitocentos novecentos".split()
+_MES = "_ janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
+_ORD = "_ primeiro segundo terceiro quarto quinto sexto sétimo oitavo nono décimo".split()
 
 
-def num_pt(n: int) -> str:
-    """Numero por extenso (0 a 999 999), sem acento: o Whisper escreve '10%' e o roteiro 'dez por cento'."""
-    if n < 20:
-        return _UN[n]
-    if n < 100:
-        return _DEZ[n // 10] + ("" if n % 10 == 0 else " e " + _UN[n % 10])
-    if n < 1000:
-        return "cem" if n == 100 else _CEM[n // 100] + ("" if n % 100 == 0 else " e " + num_pt(n % 100))
-    mil = "mil" if n // 1000 == 1 else num_pt(n // 1000) + " mil"
-    return mil + ("" if n % 1000 == 0 else " e " + num_pt(n % 1000))
+def num_pt(n: int, fem: bool = False) -> str:
+    """Numero por extenso (0 a 999 999 999)."""
+    if n >= 1_000_000:
+        head = "um milhão" if n // 1_000_000 == 1 else num_pt(n // 1_000_000) + " milhões"
+        rest = n % 1_000_000
+        return head + ("" if not rest else (" e " if rest <= 100 or rest % 100 == 0 else " ") + num_pt(rest, fem))
+    if n >= 1000:
+        head = "mil" if n // 1000 == 1 else num_pt(n // 1000, fem) + " mil"
+        rest = n % 1000
+        return head + ("" if not rest else (" e " if rest <= 100 or rest % 100 == 0 else " ") + num_pt(rest, fem))
+    if n >= 100:
+        head = "cem" if n == 100 else _CEM[n // 100]
+        if fem and n >= 200:
+            head = head[:-2] + "as"
+        return head + ("" if n % 100 == 0 else " e " + num_pt(n % 100, fem))
+    if n >= 20:
+        return _DEZ[n // 10] + ("" if n % 10 == 0 else " e " + num_pt(n % 10, fem))
+    return {1: "uma", 2: "duas"}.get(n, _UN[n]) if fem else _UN[n]
 
 
-def spell_numbers(t: str) -> str:
-    t = re.sub(r"(\d+)\s*%", lambda m: m.group(1) + " por cento", t)
-    return re.sub(r"\d{1,6}", lambda m: num_pt(int(m.group())), t)
+def digits_pt(t: str) -> str:
+    """Codigo lido algarismo por algarismo, com pausa onde havia separador (CPF, telefone, protocolo)."""
+    return ", ".join(" ".join(_UN[int(c)] for c in part) for part in re.findall(r"\d+", t))
+
+
+_FEM = re.compile(r"(?:a|as|ção|ções|são|sões|dade|dades|gem|gens)$")
+_MASC = re.compile(r"(?:dias?|mapas?|[eao]mas?)$")
+
+
+def spoken(t: str) -> str:
+    """Texto como deve ser FALADO: todo numero por extenso. O modelo de voz le algarismos de forma instavel
+    ("1368" saiu "10368"); por extenso ele so precisa pronunciar palavras."""
+    integer = lambda x: int(x.replace(".", ""))
+    num = r"\d{1,3}(?:\.\d{3})+(?!\d)|\d+"
+
+    def money(m: re.Match) -> str:
+        n, cents, scale = integer(m[1]), int((m[2] or "0").ljust(2, "0")), m[3]
+        if scale:
+            frac = f" vírgula {plain(m[2])}" if m[2] else ""
+            return f"{num_pt(n)}{frac} {scale} " + ("reais" if scale == "mil" else "de reais")
+        out = [f"{num_pt(n)} " + ("real" if n == 1 else "reais")] if n or not cents else []
+        return " e ".join(out + ([f"{num_pt(cents)} centavo" + ("" if cents == 1 else "s")] if cents else []))
+
+    def plain(x: str) -> str:  # zero a esquerda ou comprido demais = codigo
+        return digits_pt(x) if (len(x) > 1 and x[0] == "0") or len(x) > 6 else num_pt(int(x))
+
+    def date(m: re.Match) -> str:
+        d, mo = int(m[1]), int(m[2])
+        if not (1 <= d <= 31 and 1 <= mo <= 12):
+            return m[0]
+        return ("primeiro" if d == 1 else num_pt(d)) + f" de {_MES[mo]}" + (f" de {num_pt(int(m[3]))}" if m[3] else "")
+
+    def clock(m: re.Match) -> str:
+        h, mi = int(m[1]), int(m[2] or 0)
+        return f"{num_pt(h, True)} hora{'' if h == 1 else 's'}" + (f" e {num_pt(mi)} minuto{'' if mi == 1 else 's'}" if mi else "")
+
+    def ordinal(m: re.Match) -> str:
+        n = int(m[1])
+        if not 1 <= n <= 10:
+            return num_pt(n)
+        return _ORD[n] if m[2] in "ºo°" else _ORD[n][:-1] + "a"
+
+    def integer_word(m: re.Match) -> str:
+        raw, after = m[1], (m[2] or "")
+        if "." not in raw and ((len(raw) > 1 and raw[0] == "0") or len(raw) > 6):
+            return digits_pt(raw) + after
+        word = after.strip().lower()
+        return num_pt(integer(raw), bool(_FEM.search(word)) and not _MASC.search(word)) + after
+
+    t = re.sub(rf"R\$\s*({num})(?:,(\d{{1,2}}))?(?:\s+(mil|milhão|milhões|bilhão|bilhões)\b)?", money, t)
+    t = re.sub(r"\b(\d{1,2})/(\d{2})(?:/(\d{4}))?\b(?!/)", date, t)
+    t = re.sub(r"\b([01]?\d|2[0-3])(?::|h)([0-5]\d)(?!\d)(?:h\b)?", clock, t)
+    t = re.sub(r"\b([01]?\d|2[0-3])()h\b", clock, t)
+    # CPF, CNPJ, CEP, telefone, processo: grupos de algarismos ligados por separador
+    t = re.sub(r"\(\d{2}\)\s*\d{4,5}-?\d{4}|\d+(?:[.\-/]\d+)*(?:-|/)\d+(?:[.\-/]\d+)*", lambda m: digits_pt(m[0]), t)
+    t = re.sub(r"\b(\d+)\s?([ºª°])", ordinal, t)
+    t = re.sub(r"(\d)\s*%", r"\1 por cento", t)
+    t = re.sub(r"(\d)x\b", r"\1 vezes", t)
+    t = re.sub(rf"({num}),(\d+)", lambda m: f"{num_pt(integer(m[1]))} vírgula {plain(m[2])}", t)
+    t = re.sub(r"\b(\d+)\.(\d{1,2})\b(?!\.?\d)", lambda m: f"{plain(m[1])} ponto {plain(m[2])}", t)
+    t = re.sub(r"(?<=[A-Za-zÀ-ÿ])-?(?=\d)|(?<=\d)(?=[A-Za-zÀ-ÿ])", " ", t)
+    return re.sub(rf"({num})(\s+[A-Za-zÀ-ÿ]+)?", integer_word, t)
 
 
 def norm(t: str, accents: bool = True) -> str:
-    t = spell_numbers(t.lower())
+    t = spoken(t).lower()
     if not accents:
         t = "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
     return " ".join(re.sub(r"[^\w\s]", " ", t).split())
 
 
+_NUM_WORDS = set(_UN + _DEZ + _CEM + ["cem", "mil", "milhão", "milhões"]) - {"_"}
+
+
+def number_words(t: str) -> list[str]:
+    """So os numeros da frase, em ordem ("um" sozinho e artigo, nao conta)."""
+    fold = {"uma": "um", "duas": "dois", "quatorze": "catorze", "milhão": "milhões"}
+    words = [fold.get(w, re.sub(r"entas$", "entos", w)) for w in norm(t).split()]
+    words = [w for w in words if w != "e"]
+    is_num = [w in _NUM_WORDS for w in words]
+    near = lambda i: (i > 0 and is_num[i - 1]) or (i + 1 < len(words) and is_num[i + 1])
+    return [w for i, w in enumerate(words) if is_num[i] and (w != "um" or near(i))]
+
+
+def mismatch(ref: str, hyp: str) -> float:
+    """Erro da fala: diferenca de texto + 1 se algum numero saiu diferente. Um numero trocado muda so 2 ou 3
+    letras da frase e passava na tolerancia."""
+    return cer(ref, hyp) + (number_words(ref) != number_words(hyp))
+
+
 def cer(ref: str, hyp: str) -> float:
-    # numeros viram extenso sem acento nos dois lados ("tres" = "três" so nos numeros)
-    fix = lambda t: re.sub(r"\b(tr[eê]s|tr[eê]z[eê]ntos)\b", lambda m: m.group().replace("ê", "e"), norm(t))
-    a, b = fix(ref), fix(hyp)
+    a, b = norm(ref), norm(hyp)
     if not a:
         return 0.0
     prev = list(range(len(b) + 1))
@@ -556,7 +646,7 @@ def synth(text: str, prompt: Any, seed: int, steps: int = NUM_STEP) -> Any:
     import torch
 
     torch.manual_seed(seed)
-    return np.asarray(model.generate(text=text, language="pt", voice_clone_prompt=prompt, num_step=steps)[0], dtype=np.float32).reshape(-1)
+    return np.asarray(model.generate(text=text, language="pt", voice_clone_prompt=prompt, num_step=steps, speed=SPEED)[0], dtype=np.float32).reshape(-1)
 
 
 # --------------------------------------------------------------------------- #
@@ -628,9 +718,14 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
     return 0
 
 
+# Cenas por lote: ~28 s de fala, o que o Whisper confere de uma vez. E tambem o maximo que uma interrupcao perde.
+LOT = 5
+
+
 def cmd_speak(name: str, jobs_file: str) -> int:
-    """Fala cada texto com a voz da pessoa e confere a fala. jobs: [{id, text, expectSec, dst}].
-    Escreve <jobs>.result.json com {id: {ok, speechStart, speechEnd, duration, cer, heard}}."""
+    """Fala cada texto com a voz da pessoa e confere a fala. jobs: [{id, text, expectSec, dst, key?}].
+    Escreve <jobs>.result.json com {id: {ok, text, key, speechStart, speechEnd, duration, cer, heard}}, atualizado a
+    cada lote: se o processo for interrompido, quem chamou retoma so o que falta."""
     import numpy as np
     import soundfile as sf
 
@@ -644,16 +739,10 @@ def cmd_speak(name: str, jobs_file: str) -> int:
         asr()  # carrega antes, para o tempo de carga nao entrar na conferencia
     t_load = time.time() - t0
     log(f"voz '{name}' carregada em {t_load:.0f}s (motor {ENGINE}, {device() if ENGINE == 'omni' else 'cpu'})")
-    results: dict[str, Any] = {}
+    result_file = Path(jobs_file + ".result.json")
+    results: dict[str, Any] = json.loads(result_file.read_text(encoding="utf-8")) if result_file.exists() else {}
     clock = {"gerar": 0.0, "conferir": 0.0, "geracoes": 0, "conferencias": 0}
 
-    # Unidade = o que e gerado e conferido de uma vez (pocket: cada frase; omni: a cena inteira).
-    units: list[dict[str, Any]] = []
-    for job in jobs:
-        text = " ".join(str(job["text"]).split())
-        parts = tts().split(text) if ENGINE == "pocket" else [text]
-        for k, part in enumerate(parts):
-            units.append({"job": str(job["id"]), "k": k, "text": part, "attempt": 0, "best": None})
     tries = 5 if ENGINE == "pocket" else TRIES
 
     def steps_for(attempt: int) -> int:
@@ -688,58 +777,68 @@ def cmd_speak(name: str, jobs_file: str) -> int:
                 mine = [w for w in ws if t0u - 0.3 <= (w.start + w.end) / 2 <= t1u + 0.3]
                 u["heard"] = "".join(w.word for w in mine).strip()
                 u["words"] = [{"word": w.word.strip(), "start": max(0.0, w.start - t0u), "end": max(0.0, w.end - t0u)} for w in mine if w.word.strip()]
-                u["err"] = cer(u["text"], u["heard"])
+                u["err"] = mismatch(u["text"], u["heard"])
 
-    pending = units
-    while pending:
-        for u in pending:
-            u["y"] = generate(u)
-        if check:
-            verify(pending)
-        else:
+    for at in range(0, len(jobs), LOT):
+        lot = jobs[at : at + LOT]
+        # Unidade = o que e gerado e conferido de uma vez (pocket: cada frase; omni: a cena inteira).
+        units: list[dict[str, Any]] = []
+        for job in lot:
+            text = spoken(" ".join(str(job["text"]).split()))
+            parts = tts().split(text) if ENGINE == "pocket" else [text]
+            for k, part in enumerate(parts):
+                units.append({"job": str(job["id"]), "k": k, "text": part, "attempt": 0, "best": None})
+        pending = units
+        while pending:
             for u in pending:
-                u.update(heard=u["text"], words=[], err=0.0)
-        retry = []
-        for u in pending:
-            if u["best"] is None or u["err"] < u["best"]["err"]:
-                u["best"] = {k: u[k] for k in ("y", "heard", "words", "err")}
-            if u["best"]["err"] > MAX_CER and u["attempt"] + 1 < tries:
-                log(f"{u['job']}: ouvi \"{u['heard']}\" - refazendo")
-                u["attempt"] += 1
-                retry.append(u)
-        pending = retry
+                u["y"] = generate(u)
+            if check:
+                verify(pending)
+            else:
+                for u in pending:
+                    u.update(heard=u["text"], words=[], err=0.0)
+            retry = []
+            for u in pending:
+                if u["best"] is None or u["err"] < u["best"]["err"]:
+                    u["best"] = {k: u[k] for k in ("y", "heard", "words", "err")}
+                if u["best"]["err"] > MAX_CER and u["attempt"] + 1 < tries:
+                    log(f"{u['job']}: ouvi \"{u['heard']}\" - refazendo")
+                    u["attempt"] += 1
+                    retry.append(u)
+            pending = retry
 
-    for job in jobs:
-        jid = str(job["id"])
-        mine = [u for u in units if u["job"] == jid]
-        audio, words, errs, offset = [], [], [], 0.0
-        for n, u in enumerate(mine):
-            b = u["best"]
-            if audio:
-                gap = 0.38 if mine[n - 1]["text"].rstrip()[-1:] in ".!?" else 0.22
-                audio.append(np.zeros(int(gap * SR), dtype=np.float32))
-                offset += gap
-            audio.append(b["y"])
-            words += [{"word": w["word"], "startMs": round((offset + w["start"]) * 1000, 1), "endMs": round((offset + w["end"]) * 1000, 1)} for w in b["words"]]
-            offset += len(b["y"]) / SR
-            errs.append(b["err"] * max(1, len(u["text"])))
-        y = np.concatenate(audio)
-        s0, s1 = speech_bounds(y, SR)
-        err = sum(errs) / max(1, sum(max(1, len(u["text"])) for u in mine))
-        heard = " ".join(u["best"]["heard"] for u in mine)
-        log(f"{jid}: {s1 - s0:.1f}s de fala" + (f", conferencia {100 * (1 - err):.0f}%" if check else ""))
-        y = np.concatenate([y, np.zeros(int(0.35 * SR), dtype=np.float32)])
-        y = y * min(1.0, 0.95 / (float(np.max(np.abs(y))) or 1.0))
-        Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
-        sf.write(job["dst"], y, SR, subtype="PCM_16")
-        # tempos de cada palavra MEDIDOS na fala final: legenda colada na voz
-        results[jid] = {"ok": True, "speechStart": round(s0, 3), "speechEnd": round(s1, 3), "duration": round(len(y) / SR, 3), "cer": round(err, 4), "heard": heard, "words": words}
-        if err > MAX_CER:
-            log(f"{jid}: AVISO - mesmo refeita, a fala nao bateu 100% com o roteiro (ouvi \"{heard}\")")
+        for job in lot:
+            jid = str(job["id"])
+            mine = [u for u in units if u["job"] == jid]
+            audio, words, errs, offset = [], [], [], 0.0
+            for n, u in enumerate(mine):
+                b = u["best"]
+                if audio:
+                    gap = 0.38 if mine[n - 1]["text"].rstrip()[-1:] in ".!?" else 0.22
+                    audio.append(np.zeros(int(gap * SR), dtype=np.float32))
+                    offset += gap
+                audio.append(b["y"])
+                words += [{"word": w["word"], "startMs": round((offset + w["start"]) * 1000, 1), "endMs": round((offset + w["end"]) * 1000, 1)} for w in b["words"]]
+                offset += len(b["y"]) / SR
+                errs.append(b["err"] * max(1, len(u["text"])))
+            y = np.concatenate(audio)
+            s0, s1 = speech_bounds(y, SR)
+            err = sum(errs) / max(1, sum(max(1, len(u["text"])) for u in mine))
+            heard = " ".join(u["best"]["heard"] for u in mine)
+            log(f"{jid}: {s1 - s0:.1f}s de fala" + (f", conferencia {100 * max(0.0, 1 - err):.0f}%" if check else ""))
+            y = np.concatenate([y, np.zeros(int(0.35 * SR), dtype=np.float32)])
+            y = y * min(1.0, 0.95 / (float(np.max(np.abs(y))) or 1.0))
+            Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
+            sf.write(job["dst"], y, SR, subtype="PCM_16")
+            # tempos de cada palavra MEDIDOS na fala final: legenda colada na voz
+            results[jid] = {"ok": True, "text": str(job["text"]), "key": job.get("key"), "speechStart": round(s0, 3), "speechEnd": round(s1, 3), "duration": round(len(y) / SR, 3), "cer": round(err, 4), "heard": heard, "words": words}
+            if err > MAX_CER:
+                log(f"{jid}: AVISO - mesmo refeita, a fala nao bateu com o roteiro; reescreva esse trecho com outras palavras (ouvi \"{heard}\")")
+        part = result_file.with_suffix(".part")
+        part.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+        os.replace(part, result_file)
     clock["carregar"] = t_load
     log(f"tempos: carregar {t_load:.0f}s | gerar {clock['gerar']:.0f}s ({clock['geracoes']} geracoes) | conferir {clock['conferir']:.0f}s ({clock['conferencias']} chamadas)")
-    results["_timing"] = {k: round(v, 1) if isinstance(v, float) else v for k, v in clock.items()}
-    Path(jobs_file + ".result.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return 0
 
 

@@ -5,16 +5,24 @@
  * O trecho N so comeca quando a tela chega no ponto N. O app roda SEMPRE em velocidade real:
  * fala mais longa que a acao = a tela espera parada no resultado; acao mais longa = a fala espera.
  */
-import type { AudioSegment, TimePoint, WordTiming } from "../src/types";
+import { PROOF_ACTIONS, STEP_ACTIONS, type AudioSegment, type SceneRecordingMeta, type TelemetryEvent, type TimePoint, type WordTiming } from "../src/types";
 
 /** A tela mostra primeiro, a voz comenta logo depois. */
 export const SPEECH_LAG_SEC = 0.15;
 /** Tempo para ler o resultado final depois da ultima palavra. */
-export const TAIL_SEC = 0.5;
-/** A fala do clique termina este tanto depois do mouse chegar no alvo (o clique sai ~0,15s depois). */
-export const CLICK_SPEECH_END_SEC = 0.3;
-/** No cartao de capitulo, a fala comeca este tanto antes dele sair (quem apresenta ja vai falando). */
-export const CARD_OVERLAP_SEC = 0.9;
+export const TAIL_SEC = 1.0;
+/** Respiro entre um trecho de fala e o proximo, com a tela parada no que acabou de ser dito. */
+export const PHRASE_GAP_SEC = 0.45;
+/** Antes de cada clique ou digitacao a tela para com o alvo destacado por pelo menos este tanto. */
+export const STEP_HOLD_SEC = 0.9;
+/** A parada comeca este tanto depois do mouse chegar (a captura ja mostra o cursor no alvo). */
+const STEP_AT_SEC = 0.08;
+/** Sobra de fala que cabe antes de cada acao; o resto espera no fim do trecho, com o resultado na tela. */
+const STEP_EXTRA_MAX_SEC = 2.5;
+/** Mais acoes que isso num trecho so e corrido demais: quem assiste nao ouve onde clicar. */
+export const MAX_ACTIONS_PER_PHRASE = 2;
+/** Folga do cartao do criterio antes e depois da fala de apresentacao. */
+export const CARD_PAD_SEC = 0.4;
 /** Fala mais longa que o trecho: a tela espera este tanto depois da prova (destaque ja desenhado). */
 export const PROOF_HOLD_AFTER_SEC = 0.5;
 /** Tela sem fala por mais que isso (s) num trecho e erro: o video fica mudo e parado. */
@@ -123,9 +131,35 @@ export function narrationProblems(phrases: string[], silences: number[]): string
   return out;
 }
 
+/** O que a gravacao precisa ter para o sync aceitar (lista vazia = ok). Conferido logo apos gravar cada cena. */
+export function recordingProblems(narration: string, meta: SceneRecordingMeta, telemetry: TelemetryEvent[]): string[] {
+  const phrases = splitNarration(narration).length;
+  const out: string[] = [];
+  if (meta.beats.length !== phrases - 1) {
+    out.push(
+      `a narracao tem ${phrases} trecho(s) (separados por "|") e a gravacao marcou ${meta.beats.length} rec.beat(); ` +
+        `precisa de exatamente ${phrases - 1}. Cada "|" da fala corresponde a um rec.beat() no ponto da tela que ela descreve.`,
+    );
+  }
+  else {
+    const from = [0, ...meta.beats];
+    from.forEach((at, k) => {
+      const acts = telemetry.filter((e) => STEP_ACTIONS.includes(e.action) && e.timeSec >= at && e.timeSec < (from[k + 1] ?? Infinity));
+      if (acts.length > MAX_ACTIONS_PER_PHRASE)
+        out.push(`trecho ${k + 1} da fala tem ${acts.length} acoes (${acts.map((a) => a.label).join(", ")}); maximo ${MAX_ACTIONS_PER_PHRASE}: explique cada passo num trecho proprio ("|" + rec.beat()) ou tire o que nao interessa com rec.offCamera()`);
+    });
+  }
+  const proofs = telemetry.filter((e) => PROOF_ACTIONS.includes(e.action));
+  if (!proofs.length) out.push("nenhum evento de prova (error_shown/success_shown/field_appeared...): o criterio nao fica evidente");
+  for (const p of proofs) if (!p.box && p.action !== "field_disappeared") out.push(`evento de prova "${p.label}" sem boundingBox (elemento nao localizado na tela)`);
+  return out;
+}
+
 export interface Timeline {
   audio: AudioSegment[];
   timeMap: TimePoint[];
+  /** Segundo em que o app aparece (depois do cartao do criterio). */
+  startSec: number;
   durationSec: number;
   /** Segundos de tela sem fala em cada trecho (para avisar o agente). */
   silences: number[];
@@ -133,40 +167,56 @@ export interface Timeline {
 
 /**
  * @param beats instantes da gravacao (s), um a menos que os trechos de fala.
- * @param clicks instantes da gravacao (s) em que o mouse chega num botao (eventos de clique). Num trecho
- *   com clique, a fala termina junto com o clique, como quem fala enquanto faz ("...e salvamos" + clique),
- *   em vez de acabar antes e deixar o mouse andando em silencio.
+ * @param opening o audio comeca com a apresentacao do criterio, falada sobre o cartao antes do app aparecer.
+ * @param actions instantes da gravacao (s) em que o mouse chega no alvo de um clique ou digitacao. A tela para
+ *   ali, com o alvo destacado, enquanto a fala diz o que vai ser feito; so depois a acao acontece.
  * @param proofs instantes da gravacao (s) das provas (erro, sucesso, carregamento...). Se a fala do trecho
  *   e mais longa que ele, a tela espera logo depois da prova, que e o que a fala descreve, e nao no fim
  *   do trecho, quando a tela ja pode estar mostrando o proximo resultado.
  */
-export function buildTimeline(o: { videoSec: number; beats: number[]; cuts: Cut[]; audioSec: number; leadSec: number; clicks?: number[]; proofs?: number[] }): Timeline {
-  const { videoSec, audioSec, leadSec } = o;
+export function buildTimeline(o: { videoSec: number; beats: number[]; cuts: Cut[]; audioSec: number; opening?: boolean; actions?: number[]; proofs?: number[] }): Timeline {
+  const { videoSec, audioSec } = o;
   const src = [0, ...o.beats.map((b) => Math.min(Math.max(b, 0), videoSec)), videoSec];
   const from = [0, ...o.cuts.map((c) => c.start)];
   const to = [...o.cuts.map((c) => c.end), audioSec];
-  const tl: Timeline = { audio: [], timeMap: [], durationSec: 0, silences: [] };
+  const tl: Timeline = { audio: [], timeMap: [], startSec: 0, durationSec: 0, silences: [] };
   let t = 0;
+  if (o.opening) {
+    const [a, b] = [from.shift()!, to.shift()!];
+    tl.audio.push({ atSec: CARD_PAD_SEC, fromSec: a, toSec: b });
+    t = tl.startSec = b - a + 2 * CARD_PAD_SEC;
+  }
   for (let k = 0; k + 1 < src.length; k++) {
     const last = k + 2 === src.length;
-    const videoAt = t + (k === 0 ? leadSec : 0);
-    const videoEnd = videoAt + (src[k + 1] - src[k]);
+    const inside = (x: number) => x >= src[k] && x < src[k + 1];
+    const acts = (o.actions ?? []).filter(inside);
+    const proof = (o.proofs ?? []).find(inside);
+    const videoAt = t;
+    const pauses = acts.length * STEP_HOLD_SEC;
+    const videoEnd = videoAt + (src[k + 1] - src[k]) + pauses;
     const speechLen = to[k] - from[k];
-    // no capitulo, a fala entra enquanto o cartao sai; fora dele, logo depois da tela
-    let speechAt = k === 0 ? Math.max(t, videoAt - (leadSec ? CARD_OVERLAP_SEC : 0)) : videoAt + SPEECH_LAG_SEC;
-    const click = (o.clicks ?? []).find((c) => c >= src[k] && c < src[k + 1]);
-    if (click !== undefined) speechAt = Math.max(speechAt, videoAt + (click - src[k]) + CLICK_SPEECH_END_SEC - speechLen);
+    let speechAt = videoAt + SPEECH_LAG_SEC;
+    // fala curta: termina junto com a primeira acao, em vez de acabar antes e deixar o mouse andando mudo
+    if (acts.length) speechAt = Math.max(speechAt, videoAt + (acts[0] - src[k]) + STEP_HOLD_SEC - speechLen);
     const speechEnd = speechAt + speechLen;
     tl.audio.push({ atSec: speechAt, fromSec: from[k], toSec: to[k] });
-    const wait = Math.max(0, speechEnd + (last ? TAIL_SEC : 0) - videoEnd);
-    const proof = (o.proofs ?? []).find((p) => p >= src[k] && p < src[k + 1]);
-    const hold = proof === undefined ? src[k + 1] : Math.min(src[k + 1], proof + PROOF_HOLD_AFTER_SEC);
-    t = videoEnd + wait;
-    if (wait > 0 && hold < src[k + 1]) {
-      const holdAt = videoAt + (hold - src[k]);
-      tl.timeMap.push({ out: videoAt, src: src[k] }, { out: holdAt, src: hold }, { out: holdAt + wait, src: hold }, { out: t, src: src[k + 1] });
-    } else tl.timeMap.push({ out: videoAt, src: src[k] }, { out: videoEnd, src: src[k + 1] });
-    tl.silences.push(Math.max(0, Math.max(videoEnd, speechEnd) - Math.min(videoAt, speechAt) - speechLen));
+    const wait = Math.max(0, speechEnd + (last ? TAIL_SEC : PHRASE_GAP_SEC) - videoEnd);
+
+    // Onde a tela para: antes de cada acao; a sobra da fala, depois da prova, senao antes das acoes, senao no fim.
+    const extra = proof === undefined && acts.length ? Math.min(STEP_EXTRA_MAX_SEC, wait / acts.length) : 0;
+    const holds = acts.map((a) => ({ at: Math.min(src[k + 1], a + STEP_AT_SEC), sec: STEP_HOLD_SEC + extra }));
+    const left = wait - extra * acts.length;
+    if (left > 0) holds.push({ at: proof === undefined ? src[k + 1] : Math.min(src[k + 1], proof + PROOF_HOLD_AFTER_SEC), sec: left });
+    holds.sort((a, b) => a.at - b.at);
+    let at = src[k];
+    for (const h of holds) {
+      tl.timeMap.push({ out: t, src: at }, { out: t + h.at - at, src: h.at });
+      t += h.at - at + h.sec;
+      at = h.at;
+    }
+    if (at < src[k + 1] || !holds.length) tl.timeMap.push({ out: t, src: at }, { out: t + src[k + 1] - at, src: src[k + 1] });
+    t += src[k + 1] - at;
+    tl.silences.push(Math.max(0, Math.max(videoEnd, speechEnd) - videoAt - speechLen - pauses));
   }
   tl.durationSec = t;
   return tl;
@@ -179,12 +229,18 @@ export function outputTime(map: TimePoint[], srcSec: number): number {
   return out;
 }
 
-/** Desloca as palavras junto com o trecho de audio a que pertencem. */
-export function retimeWords(words: WordTiming[], audio: AudioSegment[]): WordTiming[] {
+/**
+ * Desloca as palavras junto com o trecho de audio a que pertencem. O trecho vem da contagem de letras do
+ * roteiro, nao do tempo: o reconhecimento de fala erra 0,1 a 0,3s e jogava a 1a palavra na legenda anterior.
+ */
+export function retimeWords(words: WordTiming[], audio: AudioSegment[], phrases: string[]): WordTiming[] {
+  let k = 0;
+  let left = letters(phrases[0] ?? "");
   return words.map((w) => {
-    const mid = (w.startMs + w.endMs) / 2000;
-    const seg = audio.find((a) => mid < a.toSec) ?? audio[audio.length - 1];
-    const d = (seg.atSec - seg.fromSec) * 1000;
-    return { ...w, startMs: Math.round(w.startMs + d), endMs: Math.round(w.endMs + d) };
+    while (left <= 0 && k + 1 < audio.length) left += letters(phrases[++k]);
+    left -= letters(w.word);
+    const seg = audio[k];
+    const inside = (ms: number) => Math.round((seg.atSec + Math.min(Math.max(ms / 1000, seg.fromSec), seg.toSec) - seg.fromSec) * 1000);
+    return { ...w, startMs: inside(w.startMs), endMs: inside(w.endMs) };
   });
 }

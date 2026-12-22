@@ -5,7 +5,7 @@ generate_tts.py - narracao pt-BR 100% gratuita via edge-tts (vozes neurais da Mi
 
 Le tmp/storyboard.json e, para cada cena, gera:
   tmp/audio/<sceneId>.mp3   -> audio da narracao
-  tmp/audio/<sceneId>.json  -> AudioSceneResult (duracao real via ffprobe + timestamps por palavra)
+  tmp/audio/<sceneId>.json  -> AudioSceneResult (duracao real + timestamps por palavra)
 
 Uso (dentro de .feature-video-studio/):
   node scripts/fv.mjs run tts                  # todas as cenas (cache se texto/voz nao mudaram)
@@ -33,7 +33,10 @@ from typing import Any
 if sys.platform == "win32":  # WMI lenta em alguns Windows trava platform.machine() (e o import do torch) por ~80s
     import platform as _platform
 
-    _platform._wmi = None  # type: ignore[attr-defined]
+    def _no_wmi(*_a: Any) -> Any:
+        raise OSError("WMI desligada")
+
+    _platform._wmi_query = _no_wmi  # type: ignore[attr-defined]
 
 for _stream in (sys.stdout, sys.stderr):
     try:  # consoles do Windows (cp1252) quebram com acentos/simbolos sem isso
@@ -50,6 +53,7 @@ except ImportError:  # pragma: no cover - depende do ambiente
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
 TMP_DIR = STUDIO_ROOT / "tmp"
 AUDIO_DIR = TMP_DIR / "audio"
+DEFAULT_RATE = "-5%"  # um pouco mais calmo: quem assiste acompanha a tela junto
 DEFAULT_STORYBOARD = TMP_DIR / "storyboard.json"
 DEFAULT_VOICE = "pt-BR-AntonioNeural"
 RECOMMENDED_VOICES = ("pt-BR-AntonioNeural", "pt-BR-FranciscaNeural")
@@ -139,27 +143,17 @@ def short_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {msg}"[:220]
 
 
-def ffprobe_binary() -> str | None:
-    """FFprobe embutido no Remotion (passado pelo fv.mjs em FV_FFPROBE) ou o do PATH."""
-    env = os.environ.get("FV_FFPROBE")
-    if env and (Path(env).exists() or shutil.which(env)):
-        return env
-    return shutil.which("ffprobe")
+def ffmpeg(args: list[str]) -> bytes:
+    """Roda o FFmpeg do estudio (FV_FFMPEG, passado pelo fv.mjs) e devolve a saida padrao."""
+    binary = os.environ.get("FV_FFMPEG") or shutil.which("ffmpeg")
+    if not binary:
+        raise RuntimeError("FFmpeg indisponivel (rode via fv.mjs)")
+    return subprocess.run([binary, "-nostdin", "-v", "error", "-y", *args], check=True, stdout=subprocess.PIPE).stdout
 
 
-def ffprobe_duration(path: Path) -> float:
-    binary = ffprobe_binary()
-    if binary:
-        result = subprocess.run(
-            [binary, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return float(result.stdout.strip())
-    # Sem ffprobe: o edge-tts entrega MP3 CBR 48 kbps (audio-24khz-48kbitrate-mono-mp3).
-    print("[tts] Aviso: ffprobe indisponivel; duracao estimada pelo tamanho do MP3 (rode via fv.mjs).")
-    return path.stat().st_size * 8 / 48000
+def audio_duration(path: Path) -> float:
+    """Duracao exata: conta as amostras (o cabecalho do MP3 e so estimativa)."""
+    return len(ffmpeg(["-i", str(path), "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])) / 32000
 
 
 def norm(token: str) -> str:
@@ -328,7 +322,8 @@ def load_storyboard(path: Path) -> dict[str, Any]:
             raise SystemExit(f"[tts] ERRO: id de cena duplicado '{sid}'.")
         seen.add(sid)
         # "|" marca onde a tela precisa chegar antes da fala seguir (usado so pelo sync): nunca e falado
-        scene["narration"] = str(scene.get("narration", "")).replace("|", " ")
+        # `opening` (apresentacao do criterio, falada sobre o cartao) e a primeira frase do audio da cena.
+        scene["narration"] = f"{scene.get('opening') or ''} {scene.get('narration') or ''}".replace("|", " ")
         if not str(scene.get("narration", "")).strip():
             raise SystemExit(f"[tts] ERRO: a cena '{sid}' esta sem narracao.")
     voice = str(data.get("voice") or DEFAULT_VOICE)
@@ -357,7 +352,7 @@ async def process_scene(scene: dict[str, Any], voice: str, rate: str | None, for
             pass
 
     raw_words = await synthesize_with_retry(sid, narration, voice, rate, mp3_path)
-    duration = ffprobe_duration(mp3_path)
+    duration = audio_duration(mp3_path)
     words = align_with_narration(raw_words, narration) if raw_words else []
     source = "edge-tts"
     if not words:
@@ -418,20 +413,6 @@ def resolve_voice(storyboard: dict[str, Any], clone: str | None) -> str:
     return str(storyboard["voice"])
 
 
-def ffmpeg_binary() -> str | None:
-    env = os.environ.get("FV_FFMPEG")
-    if env and (Path(env).exists() or shutil.which(env)):
-        return env
-    return shutil.which("ffmpeg")
-
-
-def ffmpeg(args: list[str]) -> None:
-    binary = ffmpeg_binary()
-    if not binary:
-        raise RuntimeError("FFmpeg indisponivel (rode via fv.mjs)")
-    subprocess.run([binary, "-nostdin", "-v", "error", "-y", *args], check=True)
-
-
 def map_words(words: list[dict[str, Any]], start: float, end: float) -> list[dict[str, Any]]:
     """Leva os tempos das palavras (medidos na fala do edge-tts) para a fala clonada, proporcionalmente."""
     if not words:
@@ -452,7 +433,7 @@ def clone_key(name: str) -> str:
             f"[tts] ERRO: a voz clonada '{name}' nao existe neste computador. "
             "Rode `node <skill>/scripts/fv.mjs voice` para gravar ou escolher outra voz."
         )
-    return f"{name}@{created}#{os.environ.get('FV_VOICE_ENGINE') or 'pocket'}"
+    return f"{name}@{created}#{os.environ.get('FV_VOICE_ENGINE') or 'pocket'}#fala2"
 
 
 def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str, str]) -> int:
@@ -473,7 +454,7 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
             shutil.copyfile(edge, mp3)
             r.pop("cloneKey", None)
             r.pop("voiceClone", None)
-            r["durationSec"] = round(ffprobe_duration(mp3), 3)
+            r["durationSec"] = round(audio_duration(mp3), 3)
             (AUDIO_DIR / f"{sid}.json").write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
             continue
         todo.append(r)
@@ -489,20 +470,34 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
         return 3
     work = AUDIO_DIR / "_clone"
     work.mkdir(parents=True, exist_ok=True)
+    jobs_file = work / "jobs.json"
+    result_file = Path(str(jobs_file) + ".result.json")
+
+    def spoken() -> dict[str, Any]:
+        try:
+            return json.loads(result_file.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    # o que uma execucao interrompida ja falou (mesmo texto, mesma voz e motor) nao e refeito
+    done = {sid for sid, x in spoken().items() if x.get("ok") and x.get("key") == key and x.get("text") == texts.get(sid) and (work / f"{sid}.wav").exists()}
     jobs = []
     for r in todo:
+        sid = r["sceneId"]
+        if sid in done:
+            continue
         w = r.get("words") or []
         expect = (float(w[-1]["endMs"]) - float(w[0]["startMs"])) / 1000.0 if w else float(r["durationSec"])
-        jobs.append({"id": r["sceneId"], "text": texts.get(r["sceneId"], ""), "expectSec": round(expect, 2), "dst": str(work / f"{r['sceneId']}.wav")})
-    jobs_file = work / "jobs.json"
-    jobs_file.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
-    print(f"[tts] falando {len(todo)} cena(s) com a voz clonada '{name}' (local, cada cena conferida)...")
-    code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "speak", "--name", name, "--jobs", str(jobs_file)]).returncode
-    try:
-        res = json.loads(Path(str(jobs_file) + ".result.json").read_text(encoding="utf-8")) if code == 0 else {}
-    except Exception:
-        res = {}
-    missing = [r["sceneId"] for r in todo if not (res.get(r["sceneId"]) or {}).get("ok") or not (work / f"{r['sceneId']}.wav").exists()]
+        jobs.append({"id": sid, "text": texts.get(sid, ""), "expectSec": round(expect, 2), "dst": str(work / f"{sid}.wav"), "key": key})
+    if len(jobs) < len(todo):
+        print(f"[tts] retomando: {len(todo) - len(jobs)} cena(s) ja falada(s) antes da interrupcao")
+    code = 0
+    if jobs:
+        jobs_file.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+        print(f"[tts] falando {len(jobs)} cena(s) com a voz clonada '{name}' (local, cada cena conferida)...", flush=True)
+        code = subprocess.run([py, str(STUDIO_ROOT / "scripts" / "voice_clone.py"), "speak", "--name", name, "--jobs", str(jobs_file)]).returncode
+    res = spoken()
+    missing = [r["sceneId"] for r in todo if (res.get(r["sceneId"]) or {}).get("text") != texts.get(r["sceneId"]) or not (work / f"{r['sceneId']}.wav").exists()]
     if code != 0 or missing:
         print(f"[tts] ERRO: a voz clonada '{name}' falhou ({', '.join(missing) or f'codigo {code}'}). "
               "O video NAO foi gerado com outra voz. Veja a mensagem acima.", file=sys.stderr)
@@ -512,7 +507,7 @@ def apply_clone(results: list[dict[str, Any]], name: str | None, texts: dict[str
         info = res[sid]
         mp3 = AUDIO_DIR / f"{sid}.mp3"
         ffmpeg(["-i", str(work / f"{sid}.wav"), "-ar", "48000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "192k", str(mp3)])
-        duration = ffprobe_duration(mp3)
+        duration = audio_duration(mp3)
         measured = info.get("words") or []
         words = align_measured(measured, texts.get(sid, "")) if measured else []
         if words:
@@ -547,8 +542,10 @@ async def run(args: argparse.Namespace) -> int:
     storyboard = load_storyboard(Path(args.storyboard))
     clone = resolve_clone(storyboard)
     voice = resolve_voice(storyboard, clone)
-    rate = storyboard.get("voiceRate")
+    rate = storyboard.get("voiceRate") or DEFAULT_RATE
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    if args.force:
+        shutil.rmtree(AUDIO_DIR / "_clone", ignore_errors=True)
 
     scenes = storyboard["scenes"]
     if args.only:

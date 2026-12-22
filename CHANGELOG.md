@@ -1,5 +1,38 @@
 # Changelog
 
+## 4.0.0
+
+O vídeo de 4 minutos podia levar horas em PC sem FFmpeg instalado: a versão anterior caía em silêncio no Remotion e, a cada correção, regravava tudo. Agora existe um só motor, com FFmpeg incluído.
+
+Medido com 26 cenas demo, 13 critérios e 4min15 de vídeo, voz pronta, do zero, com outros programas ocupando o PC:
+
+| | 3.5.0 | 4.0.0 |
+|---|---|---|
+| Ryzen 9 (24 threads), com FFmpeg no sistema | 4:17 | 1:55 a 2:04 |
+| Limitado a 4 threads, sem FFmpeg no sistema | ~24 min só de render (estimado pela taxa de 5,5 quadros/s) | 3:08 no total |
+| Rodar de novo depois de corrigir uma cena | regravava todas | 1:14 (regrava uma) |
+| Instalação | 49 s | 21 s |
+
+- **Remotion removido.** O Chromium desenha só o que muda e o FFmpeg monta todas as cenas, inclusive abertura e encerramento. Sai também a exigência de licença para empresas.
+- **FFmpeg incluído.** O setup instala um completo dentro do estúdio; nada precisa estar no `PATH` e não há mais modo lento escondido.
+- **O agente não escolhe o motor.** Toda execução testa o FFmpeg com uma montagem mínima, restaura scripts do estúdio antigos ou editados e interrompe a etapa que travar (render: 20 min).
+- **Sem retrabalho.** Uma cena que falha não interrompe as outras, e todos os problemas saem juntos no fim. `rec.beat()` e provas são conferidos logo após gravar. No `run all`, cena sem mudança no código dela nem no app é reaproveitada.
+- **Voz clonada retomável.** O trabalho é salvo a cada 5 cenas; se o processo for interrompido, continua dali.
+- **Sync só faz contas.** O clipe já sai da gravação no formato final. Prints rodam junto com a montagem.
+- **Correções de imagem:** as legendas voltaram às cenas demo (na 3.5.0 saíam vazias); o encerramento com mais de 10 critérios cabe na tela e o print de prova não faz mais a gravação piscar ampliada. O render agora confere também o instante exato de cada quadro no arquivo final.
+- **Correção no Windows:** o atalho contra a WMI lenta falhava no Python 3.12.
+
+**Apresentação mais didática** (pedido de quem assistiu a um vídeo da 3.5):
+
+- **Números certos na voz clonada.** O modelo recebia algarismos e errava ("1368" saiu "10368"), e a conferência tolerava, porque um número trocado muda poucas letras da frase. Agora ele recebe tudo por extenso, e qualquer número diferente reprova a fala.
+- **Um passo de cada vez.** O mouse clicava 0,14s depois de chegar. Agora para no alvo, com destaque numerado ("Clique: menu Cadastros"), a voz explica e só então clica. Mais de duas ações numa fala só é recusado.
+- **Abertura com "Como era antes" e "Como ficou"** e o objetivo da mudança.
+- **Critério explicado, não só lido:** o cartão fica na tela enquanto a voz diz o que vai ser validado e por qual regra (`opening`).
+- **Render:** cena com mais de ~60 palavras não quebra mais a montagem, e a emenda não esconde mais o último quadro de uma cena.
+- Voz 5% mais calma, respiro entre os trechos e limite de 80 palavras por cena (era 30).
+
+**Ao atualizar:** o storyboard passou a exigir `before`, `after` e `opening`, e as falas são geradas de novo. Rode `setup` (remove os arquivos antigos; os que você editou ficam ao lado como `.fv-old`). `run studio`, `FV_RENDER_ENGINE`, `FV_RENDER_SAFE` e `REMOTION_BROWSER_EXECUTABLE` deixaram de existir. O manifesto passou para `tmp/manifest.json`.
+
 ## 3.5.0
 
 Vídeo de 5 minutos (292 s, 8768 quadros, 31 cenas, 11 critérios) com voz clonada local "moretto", abas, formulários, filtros, modal e exportação: render de 10 min para 1min47; gravação de 4min02 para 1min17; sync de 20 s para 5 s; prints de 15 s para 7 s; voz clonada com conferência na GPU.

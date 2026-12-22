@@ -1,5 +1,5 @@
 /**
- * playwright_helpers.ts - gravacao "humana" do app REAL + telemetria para a camera do Remotion.
+ * playwright_helpers.ts - gravacao "humana" do app REAL + telemetria (cliques, provas, trechos da fala).
  *
  * Uso tipico (script gerado pelo agente em tmp/record_feature.ts):
  *
@@ -19,11 +19,12 @@
  * Cada cena gera em tmp/raw/: <id>.mp4 (video), <id>.telemetry.json (TelemetryEvent[]) e <id>.meta.json.
  *
  * Qualidade: o layout e 1280x720 (coordenadas da telemetria), mas a tela e capturada em 1920x1080
- * (deviceScaleFactor 1.5) direto do compositor do Chromium (Page.captureScreenshot JPEG q95) e codificada em
- * H.264 quase sem perda. Texto nitido em tela cheia.
+ * (deviceScaleFactor 1.5) direto do compositor do Chromium (Page.captureScreenshot JPEG q95). O clipe ja sai no
+ * tamanho e nas cores em que aparece no video final (frames.ts), quase sem perda: nada o recodifica antes do render.
  */
-import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -36,8 +37,10 @@ import {
   type Locator,
   type Page,
 } from "playwright";
-import { mediaBinary } from "./media";
-import { PROOF_ACTIONS, type BoundingBox, type SceneRecordingMeta, type TelemetryAction, type TelemetryEvent, type UrlMark } from "../src/types";
+import { CLIP, FPS } from "../src/frames";
+import { ffmpeg } from "./media";
+import { recordingProblems } from "./timeline";
+import { PROOF_ACTIONS, type BoundingBox, type SceneRecordingMeta, type Storyboard, type TelemetryAction, type TelemetryEvent, type UrlMark } from "../src/types";
 
 export const STUDIO_ROOT = path.resolve(__dirname, "..");
 export const RAW_DIR = path.join(STUDIO_ROOT, "tmp", "raw");
@@ -223,8 +226,77 @@ function isFullyInViewport(box: BoundingBox | null, margin = 48): boolean {
 }
 
 /* ------------------------------------------------------------------ */
+/* Falhas e reaproveitamento                                           */
+/* ------------------------------------------------------------------ */
+
+const selected = (id: string): boolean => {
+  const only = (process.env.FV_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return only.length === 0 || only.includes(id);
+};
+
+const failures: string[] = [];
+/** Mostra a falha na hora e de novo, todas juntas, no fim: uma rodada so ja diz tudo que falta corrigir. */
+function reportFailure(message: string): void {
+  console.error(`[record] ERRO em ${message}`);
+  if (failures.push(message) > 1) return;
+  process.on("exit", () => {
+    console.error(`\n[record] ${failures.length} problema(s) para corrigir (as outras cenas nao precisam ser regravadas):\n${failures.map((f) => `  - ${f}`).join("\n")}`);
+    process.exitCode ||= 1;
+  });
+}
+
+/**
+ * Trecho do script que pertence a cada cena: do `["id",` ate o colchete que o fecha. O resto e comum a todas.
+ * null = nao da para separar com seguranca (ids montados em codigo), e entao o arquivo inteiro vale para todas.
+ */
+export function splitScenes(source: string, ids: string[]): { shared: string; scenes: Record<string, string> } | null {
+  const scenes: Record<string, string> = {};
+  const spans: [number, number][] = [];
+  for (const id of ids) {
+    const marks = [...source.matchAll(new RegExp(`\\[\\s*["'\`]${id.replace(/[.]/g, "\\.")}["'\`]\\s*,`, "g"))];
+    if (marks.length !== 1) return null;
+    const from = marks[0].index;
+    let depth = 0;
+    let to = from;
+    do {
+      if (source[to] === "[") depth++;
+      else if (source[to] === "]") depth--;
+      to++;
+    } while (depth > 0 && to < source.length);
+    if (depth > 0) return null;
+    spans.push([from, to]);
+    scenes[id] = source.slice(from, to);
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  let shared = "";
+  let at = 0;
+  for (const [from, to] of spans) {
+    if (from < at) return null; // colchete solto num texto: uma cena engoliu a outra
+    shared += source.slice(at, from);
+    at = to;
+  }
+  return { shared: shared + source.slice(at), scenes };
+}
+
+/** Assinatura de cada cena: codigo dela + codigo comum + estado do app (FV_APP_STATE, calculado pelo fv.mjs com o git). */
+function sceneKeys(ids: string[]): Record<string, string> | null {
+  const script = process.argv[1];
+  if (!process.env.FV_APP_STATE || !script || !fs.existsSync(script)) return null;
+  const source = fs.readFileSync(script, "utf8");
+  const parts = splitScenes(source, ids) ?? { shared: source, scenes: {} };
+  const dir = path.dirname(script);
+  const siblings = fs.readdirSync(dir).filter((n) => /\.(ts|js|mjs)$/.test(n) && n !== path.basename(script)).sort();
+  const common = [process.env.FV_APP_STATE, parts.shared, fs.readFileSync(__filename, "utf8"), ...siblings.map((n) => fs.readFileSync(path.join(dir, n), "utf8"))];
+  return Object.fromEntries(ids.map((id) => [id, crypto.createHash("sha256").update(JSON.stringify([...common, parts.scenes[id] ?? ""])).digest("hex")]));
+}
+
+/* ------------------------------------------------------------------ */
 /* SceneRecorder                                                       */
 /* ------------------------------------------------------------------ */
+
+type SceneFn = (ctx: { page: Page; context: BrowserContext; rec: SceneRecorder }) => Promise<void>;
+/** Cada navegador captura ~30 telas por segundo: mais que isso, em PC fraco, faz o movimento engasgar. */
+const RECORD_WORKERS = Math.max(2, Math.min(4, Math.floor(os.cpus().length / 2)));
 
 export interface SceneRecorderOptions {
   /** Padrao: headless (defina FV_HEADED=1 para ver o navegador). */
@@ -271,6 +343,7 @@ class Screencast {
   private last: Buffer | null = null;
   private navigating = false;
   private navStartedAt = 0;
+  private busy: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly dir: string) {}
 
@@ -292,9 +365,33 @@ class Screencast {
     this.loop = this.captureLoop();
   }
 
+  /** Uma captura por vez, na escala da gravacao. */
+  private shoot(params: { format: "jpeg" | "png"; quality?: number }): Promise<Buffer | null> {
+    const cdp = this.cdp!;
+    const run = async () => {
+      // Um captureScreenshot disparado junto com uma navegacao pode ficar pendurado no Chromium:
+      // o limite evita travar a gravacao (o trecho de carregamento ja sai do video de qualquer forma).
+      const pending = cdp.send("Page.captureScreenshot", { ...params, fromSurface: true, captureBeyondViewport: false });
+      pending.catch(() => undefined);
+      const shot = await Promise.race([pending, sleep(params.format === "png" ? 5000 : 1000).then(() => null)]);
+      return shot && Buffer.from(shot.data, "base64");
+    };
+    const mine = this.busy.then(run);
+    this.busy = mine.catch(() => undefined);
+    return mine;
+  }
+
+  /**
+   * Print da tela no meio da gravacao. Nao use page.screenshot() aqui: ele mexe na escala da pagina por um
+   * instante, e a gravacao pegava esse quadro (a tela piscava ampliada).
+   */
+  async print(file: string): Promise<void> {
+    const png = await this.shoot({ format: "png" });
+    if (!png) throw new Error("o Chromium nao entregou o print");
+    await fs.promises.writeFile(file, png);
+  }
+
   private async captureLoop(): Promise<void> {
-    const cdp = this.cdp;
-    if (!cdp) return;
     while (this.running) {
       if (this.navigating) {
         if (Date.now() - this.navStartedAt > 15_000) this.navigating = false;
@@ -302,13 +399,8 @@ class Screencast {
       }
       const started = Date.now();
       try {
-        // Um captureScreenshot disparado junto com uma navegacao pode ficar pendurado no Chromium:
-        // o limite evita travar a gravacao (o trecho de carregamento ja sai do video de qualquer forma).
-        const pending = cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 95, fromSurface: true, captureBeyondViewport: false });
-        pending.catch(() => undefined);
-        const shot = await Promise.race([pending, sleep(1000).then(() => null)]);
-        if (!shot || !this.running) continue;
-        const buf = Buffer.from(shot.data, "base64");
+        const buf = await this.shoot({ format: "jpeg", quality: 95 });
+        if (!buf || !this.running) continue;
         if (!this.last || !buf.equals(this.last)) {
           this.last = buf;
           const file = path.join(this.dir, `${String(this.frames.length).padStart(6, "0")}.jpg`);
@@ -330,8 +422,8 @@ class Screencast {
     await Promise.all(this.writes);
   }
 
-  /** Cada quadro fica na tela ate o proximo. `toVideo` desconta os cortes (carregamento de pagina, offCamera). */
-  encode(t0Sec: number, endSec: number, outFile: string, toVideo: (sec: number) => number): void {
+  /** Cada quadro fica na tela ate o proximo. `toVideo` desconta os cortes. Devolve os quadros do clipe. */
+  async encode(t0Sec: number, endSec: number, outFile: string, toVideo: (sec: number) => number): Promise<number> {
     const frames = [...this.frames].sort((a, b) => a.t - b.t);
     if (!frames.length) throw new Error("o Chromium nao enviou nenhum quadro da tela");
     const esc = (f: string) => `file '${f.split(path.sep).join("/").replace(/'/g, "'\\''")}'`;
@@ -345,15 +437,14 @@ class Screencast {
     lines.push(esc(frames[frames.length - 1].file));
     const list = path.join(this.dir, "list.ffconcat");
     fs.writeFileSync(list, lines.join("\n"));
-    const r = spawnSync(
-      mediaBinary("ffmpeg"),
-      ["-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list,
-        "-vf", `scale=${CAPTURE.width}:${CAPTURE.height}:flags=lanczos,format=yuv420p`, "-r", "30", "-fps_mode", "cfr", // o FFmpeg do Remotion nao tem o filtro fps
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-tune", "stillimage", "-movflags", "+faststart", outFile],
-      { encoding: "utf8", windowsHide: true },
-    );
-    if (r.status !== 0) throw new Error(`ffmpeg falhou ao montar o video da cena: ${(r.stderr || r.error?.message || "").trim().split(/\r?\n/)[0]}`);
+    const written = await ffmpeg([
+      "-f", "concat", "-safe", "0", "-i", list,
+      "-vf", `fps=${FPS},scale=${CLIP.w}:${CLIP.h}:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p`,
+      "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "12", "-tune", "stillimage",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", outFile,
+    ]);
     fs.rmSync(this.dir, { recursive: true, force: true });
+    return written;
   }
 
   /**
@@ -636,7 +727,7 @@ export class SceneRecorder {
   async humanClick(locator: Locator, label: string, action: TelemetryAction = "click", opts: { zoomScale?: number; force?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
     const event = this.record(action, label, box);
-    await sleep(140); // mira e clica, sem pose
+    await sleep(200); // o sync para a tela aqui enquanto a fala diz onde clicar
     this.lastClickAt = Date.now();
     await locator.click({ delay: 70, force: opts.force });
     await sleep(500); // a tela reage; parado sai do video sozinho
@@ -647,6 +738,7 @@ export class SceneRecorder {
   async humanType(locator: Locator, text: string, label: string, opts: { zoomScale?: number; delayMs?: number; clear?: boolean } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
     const event = this.record("type", label, box);
+    await sleep(200);
     this.lastClickAt = Date.now();
     await locator.click({ delay: 50 });
     if (opts.clear !== false) {
@@ -662,7 +754,7 @@ export class SceneRecorder {
   async humanSelect(locator: Locator, value: string | { label: string }, label: string, opts: { zoomScale?: number } = {}): Promise<TelemetryEvent> {
     const box = await this.smoothMoveTo(locator);
     const event = this.record("click", label, box);
-    await sleep(140);
+    await sleep(200);
     this.lastClickAt = Date.now();
     await locator.selectOption(value);
     await sleep(500);
@@ -712,7 +804,7 @@ export class SceneRecorder {
       await sleep(Math.min(250, hold));
       const shot = `${this.sceneId}.proof-${this.events.filter((e) => e.shot).length + 1}.png`;
       try {
-        await this.page.screenshot({ path: path.join(this.rawDir, shot) });
+        await this.cast!.print(path.join(this.rawDir, shot));
         event.shot = shot;
       } catch {
         /* print e extra: nunca derruba a gravacao */
@@ -790,7 +882,7 @@ export class SceneRecorder {
     await p.close();
     await ctx.close();
     const videoPath = path.join(this.rawDir, `${this.sceneId}.mp4`);
-    this.cast.encode(this.startTime / 1000, endEpoch, videoPath, this.toVideo);
+    const frames = await this.cast.encode(this.startTime / 1000, endEpoch, videoPath, this.toVideo);
     this.cast = null;
 
     for (const e of this.events) e.timeSec = this.toVideo(e.timeSec);
@@ -798,8 +890,7 @@ export class SceneRecorder {
     fs.writeFileSync(telemetryPath, JSON.stringify(this.events, null, 2));
     const meta: SceneRecordingMeta = {
       sceneId: this.sceneId,
-      readyAtSec: 0, // o carregamento ja saiu nos cortes
-      recordedSec,
+      frames,
       urlTimeline: this.urlTimeline.map((u) => ({ ...u, timeSec: this.toVideo(u.timeSec) })),
       beats: this.beats.map(this.toVideo),
       viewport: { ...VIEWPORT },
@@ -811,6 +902,7 @@ export class SceneRecorder {
     console.log(`[record] ${this.sceneId}: ${recordedSec.toFixed(1)}s gravados, ${this.events.length} eventos -> ${path.relative(STUDIO_ROOT, videoPath)}`);
     this.page = null;
     this.context = null;
+    this.verify(this.sceneId);
     return result;
   }
 
@@ -829,56 +921,88 @@ export class SceneRecorder {
   }
 
   /**
-   * Grava uma cena inteira com seguranca: start -> fn -> finish. Se algo falhar, salva
-   * tmp/raw/<id>.error.png para depuracao, descarta o video parcial e relanca o erro.
+   * Confere a gravacao na hora (trechos da fala x rec.beat(), prova localizada na tela), sem esperar o sync.
+   * O problema nao interrompe as outras cenas: o processo termina com erro depois de gravar todas.
    */
-  async recordScene(sceneId: string, fn: (ctx: { page: Page; context: BrowserContext; rec: SceneRecorder }) => Promise<void>): Promise<SceneResult | null> {
-    // FV_ONLY=ca-02,ca-03 regrava apenas essas cenas (as outras gravacoes em tmp/raw/ ficam intactas).
-    const only = (process.env.FV_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-    if (only.length > 0 && !only.includes(sceneId)) {
-      console.log(`[record] ${sceneId}: pulada (FV_ONLY=${only.join(",")})`);
-      return null;
-    }
-    const { page, context } = await this.startScene(sceneId);
-    try {
-      await fn({ page, context, rec: this });
-    } catch (err) {
-      await page.screenshot({ path: path.join(this.rawDir, `${sceneId}.error.png`) }).catch(() => undefined);
-      await this.abortScene();
-      throw err;
-    }
-    return this.finishScene(page, context);
+  private verify(sceneId: string): boolean {
+    const read = <T,>(file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as T;
+    const storyboard = path.join(STUDIO_ROOT, "tmp", "storyboard.json");
+    if (this.rawDir !== RAW_DIR || !fs.existsSync(storyboard)) return true;
+    const scene = read<Storyboard>(storyboard).scenes.find((x) => x.id === sceneId);
+    if (!scene) return true;
+    const problems = recordingProblems(scene.narration, read(path.join(RAW_DIR, `${sceneId}.meta.json`)), read(path.join(RAW_DIR, `${sceneId}.telemetry.json`)));
+    for (const p of problems) reportFailure(`${sceneId}: ${p}`);
+    return problems.length === 0;
   }
 
   /**
-   * Grava VARIAS cenas independentes em paralelo, cada uma no seu navegador (mais rapido em videos longos).
+   * Grava uma cena inteira com seguranca: start -> fn -> finish. Se algo falhar, salva
+   * tmp/raw/<id>.error.png para depuracao, descarta o video parcial e relanca o erro.
+   */
+  async recordScene(sceneId: string, fn: SceneFn): Promise<SceneResult | null> {
+    // FV_ONLY=ca-02,ca-03 regrava apenas essas cenas (as outras gravacoes em tmp/raw/ ficam intactas).
+    if (!selected(sceneId)) {
+      console.log(`[record] ${sceneId}: pulada (FV_ONLY)`);
+      return null;
+    }
+    const { page, context } = await this.startScene(sceneId);
+    fs.rmSync(path.join(this.rawDir, `${sceneId}.key`), { force: true });
+    try {
+      await fn({ page, context, rec: this });
+      return await this.finishScene(page, context);
+    } catch (err) {
+      await page.screenshot({ path: path.join(this.rawDir, `${sceneId}.error.png`), timeout: 5000 }).catch(() => undefined);
+      await this.abortScene();
+      throw err;
+    }
+  }
+
+  /**
+   * Grava VARIAS cenas independentes em paralelo, cada uma no seu navegador.
    * Uso: await rec.recordScenes([["ca-01", async ({ page }) => { ... }], ["ca-02", async ({ page }) => { ... }]]);
    * Cenas que dependem de estado do servidor criado por outra cena devem ser gravadas em sequencia (recordScene).
+   *
+   * Uma cena que falha nao derruba as outras: todas sao gravadas e os erros saem juntos no fim. No `run all`,
+   * a cena cujo codigo e cujo app nao mudaram desde a ultima gravacao e reaproveitada.
    */
-  async recordScenes(jobs: [string, (ctx: { page: Page; context: BrowserContext; rec: SceneRecorder }) => Promise<void>][]): Promise<SceneResult[]> {
+  async recordScenes(jobs: [string, SceneFn][]): Promise<SceneResult[]> {
     if (this.page) throw new Error("recordScenes nao pode rodar com uma cena aberta neste SceneRecorder.");
-    const only = (process.env.FV_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-    const runnable = jobs.filter(([id]) => only.length === 0 || only.includes(id));
-    for (const [id] of jobs) if (!runnable.some(([rid]) => rid === id)) console.log(`[record] ${id}: pulada (FV_ONLY=${only.join(",")})`);
-    if (!runnable.length) return [];
-    const workers = Math.max(1, Math.min(Number(process.env.FV_RECORD_WORKERS ?? 4), runnable.length));
+    const keys = sceneKeys(jobs.map(([id]) => id));
+    const keyFile = (id: string) => path.join(this.rawDir, `${id}.key`);
+    const cached = (id: string) =>
+      process.env.FV_RECORD_REUSE === "1" && !!keys && fs.existsSync(keyFile(id)) && fs.existsSync(path.join(this.rawDir, `${id}.mp4`)) && fs.readFileSync(keyFile(id), "utf8") === keys[id];
+    const runnable = jobs.filter(([id]) => {
+      if (!selected(id)) console.log(`[record] ${id}: pulada (FV_ONLY)`);
+      else if (cached(id)) {
+        console.log(`[record] ${id}: sem mudanca, gravacao reaproveitada`);
+        this.verify(id);
+      } else return true;
+      return false;
+    });
+    const workers = Math.min(Number(process.env.FV_RECORD_WORKERS) || RECORD_WORKERS, runnable.length);
     let next = 0;
+    let failed = 0;
     const results: SceneResult[] = [];
     const worker = async () => {
       const rec = new SceneRecorder({ ...this.opts });
       try {
-        for (;;) {
-          const i = next++;
-          if (i >= runnable.length) return;
-          const [id, fn] = runnable[i];
-          const r = await rec.recordScene(id, fn);
-          if (r) results.push(r);
+        while (next < runnable.length) {
+          const [id, fn] = runnable[next++];
+          try {
+            const r = await rec.recordScene(id, fn);
+            if (r) results.push(r);
+            if (keys) fs.writeFileSync(keyFile(id), keys[id]);
+          } catch (err) {
+            failed++;
+            reportFailure(`${id}: ${(err as Error).message.replace(/\u001b\[\d+m/g, "")}\n           tela no momento da falha: tmp/raw/${id}.error.png`);
+          }
         }
       } finally {
         await rec.close();
       }
     };
     await Promise.all(Array.from({ length: workers }, worker));
+    if (failed) throw new Error(`${failed} de ${runnable.length} cena(s) falharam; as outras estao gravadas`);
     return results.sort((a, b) => jobs.findIndex(([id]) => id === a.sceneId) - jobs.findIndex(([id]) => id === b.sceneId));
   }
 

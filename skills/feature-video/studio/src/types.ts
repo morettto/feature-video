@@ -1,14 +1,14 @@
 /**
- * Contratos de dados compartilhados entre Python (edge-tts), Playwright e Remotion.
+ * Contratos de dados compartilhados entre Python (narracao), Playwright e o render.
  *
  *   tmp/storyboard.json               -> Storyboard          (escrito pelo agente)
  *   tmp/audio/<sceneId>.json          -> AudioSceneResult    (scripts/generate_tts.py)
  *   tmp/raw/<sceneId>.telemetry.json  -> TelemetryEvent[]    (scripts/playwright_helpers.ts)
  *   tmp/raw/<sceneId>.meta.json       -> SceneRecordingMeta  (scripts/playwright_helpers.ts)
- *   src/manifest.json                 -> RenderManifest      (scripts/build_manifest.ts)
+ *   tmp/manifest.json                 -> RenderManifest      (scripts/build_manifest.ts)
  *
  * Este arquivo tambem concentra o tema visual e o layout (constantes puras), para que
- * scripts Node e componentes Remotion compartilhem exatamente os mesmos numeros.
+ * a gravacao, o sync e o render compartilhem exatamente os mesmos numeros.
  */
 
 export type SceneType = "intro" | "demo" | "outro";
@@ -31,6 +31,8 @@ export interface StoryboardScene {
   criterionId?: string;
   /** Texto falado em pt-BR natural. Em cenas demo, "|" separa os trechos: cada um espera o rec.beat() correspondente. */
   narration: string;
+  /** So na primeira cena de cada criterio: apresentacao falada sobre o cartao (o que vai ser validado, o que deve ou nao acontecer e por que). */
+  opening?: string;
   /** Acoes que o Playwright executara nesta cena. */
   uiStepsDescription?: string;
   /** Didatica: frase curta do que o espectador deve observar (ex.: "o alerta vermelho abaixo do e-mail"). */
@@ -53,11 +55,15 @@ export interface Storyboard {
   appUrl: string;
   /** Padrao "pt-BR-AntonioNeural"; opcao feminina "pt-BR-FranciscaNeural". */
   voice: string;
+  /** Como o sistema era antes da mudanca, em uma frase. */
+  before: string;
+  /** Como ficou depois, em uma frase. */
+  after: string;
   /** Lista curta das alteracoes reais detectadas no git diff. */
   changesSummary: string[];
   acceptanceCriteria: AcceptanceCriterion[];
   scenes: StoryboardScene[];
-  /** Opcional: ajuste fino de velocidade da voz no edge-tts (ex.: "+5%", "-4%"). */
+  /** Opcional: ajuste fino de velocidade da voz no edge-tts (ex.: "+5%", "-4%"). Padrao: "-5%". */
   voiceRate?: string;
   /** Opcional: nome de uma voz clonada (`fv voice`), ou "off" para forcar a voz neural. Sem o campo: padrao do computador. */
   voiceClone?: string | null;
@@ -122,6 +128,9 @@ export interface TelemetryEvent {
   box: BoundingBox | null;
   /** Sempre 1: a camera fica em tela cheia (sem zoom). Campo mantido por compatibilidade. */
   zoomScale?: number;
+  /** No manifesto, passo do usuario (clique/digitacao): numero dele na cena e quando o destaque some. */
+  step?: number;
+  untilSec?: number;
   /** Print da tela no momento da prova (tmp/raw/<arquivo>), usado em out/prints. */
   shot?: string;
 }
@@ -134,15 +143,16 @@ export interface UrlMark {
 /** Metadados auxiliares da gravacao (tmp/raw/<sceneId>.meta.json). */
 export interface SceneRecordingMeta {
   sceneId: string;
-  /** Momento (s) em que a primeira pagina terminou de carregar; usado para cortar a tela branca inicial. */
-  readyAtSec: number | null;
-  /** Duracao de parede da cena, medida no Node. */
-  recordedSec: number;
+  /** Quadros do clipe (30 por segundo), contados pelo FFmpeg ao grava-lo. */
+  frames: number;
   urlTimeline: UrlMark[];
   /** Instantes (s) de cada rec.beat(): onde comeca cada trecho da fala depois do primeiro. */
-  beats?: number[];
+  beats: number[];
   viewport: { width: number; height: number };
 }
+
+/** Acoes do usuario: cada uma vira um passo destacado, com a voz dizendo onde clicar ou digitar. */
+export const STEP_ACTIONS: readonly TelemetryAction[] = ["click", "type"];
 
 /** Acoes que "provam" um criterio (marcam o checklist e ganham borda + badge). */
 export const PROOF_ACTIONS: readonly TelemetryAction[] = [
@@ -156,7 +166,7 @@ export const PROOF_ACTIONS: readonly TelemetryAction[] = [
 ];
 
 /* ------------------------------------------------------------------ */
-/* Manifesto de render (src/manifest.json)                             */
+/* Manifesto de render (tmp/manifest.json)                             */
 /* ------------------------------------------------------------------ */
 
 /** Instante da cena final (out) em que a tela mostra o segundo `src` da gravacao. */
@@ -171,25 +181,17 @@ export interface AudioSegment {
   toSec: number;
 }
 
-/** Segundo da gravacao exibido no segundo `outSec` da cena. */
-export function sourceTimeAt(map: TimePoint[], outSec: number): number {
-  let src = map[0]?.src ?? 0;
-  for (let i = 0; i + 1 < map.length; i += 2) if (outSec >= map[i].out) src = Math.min(map[i].src + (outSec - map[i].out), map[i + 1].src);
-  return src;
-}
-
 export interface ManifestScene {
   id: string;
   type: SceneType;
   title: string;
   criterionId?: string;
   durationInFrames: number;
-  /** Ex.: "assets/audio/ca-01.mp3" (relativo a public/, usar com staticFile). */
-  audioPublicPath: string;
+  /** Ex.: "tmp/audio/ca-01.mp3" (relativo ao estudio). */
+  audio: string;
   audioDurationSec: number;
-  /** Ex.: "assets/clips/ca-01.mp4". Apenas cenas "demo". */
-  videoPublicPath?: string;
-  videoDurationSec?: number;
+  /** Ex.: "tmp/raw/ca-01.mp4". Apenas cenas "demo". */
+  clip?: string;
   /** Pares inicio/fim: entre eles o app roda em velocidade real; fora deles a tela fica parada. */
   timeMap?: TimePoint[];
   /** Trechos do MP3 e quando cada um toca na cena. */
@@ -212,9 +214,10 @@ export interface RenderManifest {
   height: 1080;
   viewportWidth: 1280;
   viewportHeight: 720;
-  transitionFrames: number;
   featureTitle: string;
   featureSubtitle: string;
+  before: string;
+  after: string;
   changesSummary: string[];
   acceptanceCriteria: AcceptanceCriterion[];
   scenes: ManifestScene[];
@@ -225,21 +228,6 @@ export interface RenderManifest {
   brand?: Brand;
   generatedAt?: string;
 }
-
-/** Manifesto vazio (estado "pronto para uso"): o Root mostra uma tela de instrucoes. */
-export const EMPTY_MANIFEST: RenderManifest = {
-  fps: 30,
-  width: 1920,
-  height: 1080,
-  viewportWidth: 1280,
-  viewportHeight: 720,
-  transitionFrames: 0,
-  featureTitle: "Nenhum video gerado ainda",
-  featureSubtitle: "Rode /feature-video (ou npm run smoke) para gerar o manifesto",
-  changesSummary: [],
-  acceptanceCriteria: [],
-  scenes: [],
-};
 
 /* ------------------------------------------------------------------ */
 /* Helpers puros compartilhados                                        */
@@ -284,7 +272,6 @@ export function chunkWords(words: WordTiming[], maxWords = 6, pauseBreakMs = 450
 
 export const THEME = {
   bg: "#0B0F19",
-  bgElevated: "#111827",
   panel: "rgba(15, 20, 36, 0.82)",
   panelBorder: "rgba(255, 255, 255, 0.09)",
   text: "#F8FAFC",
@@ -297,12 +284,7 @@ export const THEME = {
   emeraldLight: "#34D399",
   red: "#EF4444",
   amber: "#F59E0B",
-  fontFamily: '"Inter Variable", Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-  monoFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
 } as const;
-
-/** Duracao (s) do cartao de capitulo no inicio de cada criterio; o video do app comeca depois dele. */
-export const CHAPTER_SEC = 1.8;
 
 /** Cor com transparencia (funciona com hex ou qualquer cor CSS). */
 export const tint = (color: string, alpha: number): string => `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;
