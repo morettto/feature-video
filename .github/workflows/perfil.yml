@@ -7,13 +7,15 @@ permissions:
   contents: read
 jobs:
   perfil:
-    name: ${{ matrix.sistema }}
+    name: ${{ matrix.sistema }} ${{ matrix.n }}
     runs-on: ${{ matrix.sistema }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        sistema: [ubuntu-latest, windows-latest]
+        sistema: [ubuntu-latest]
+        n: [1, 2, 3, 4, 5, 6]
+        include: [{ sistema: windows-latest, n: 7 }, { sistema: windows-latest, n: 8 }]
     defaults:
       run:
         shell: bash

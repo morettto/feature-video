@@ -24,7 +24,9 @@ import sentencepiece as spm
 class PocketOnnx:
     TOKENS_PER_SECOND_ESTIMATE = 3.0
     GEN_SECONDS_PADDING = 2.0
-    EOS_THRESHOLD = -4.0
+    # O código oficial usa -4, e em português isso encerra até 1 s antes da hora: "escolho Calcular cobrança" perdia a última
+    # palavra em toda tentativa. Com 0, em 240 frases de duas vozes, o fim sempre chega e as erradas caem de 26 para 19.
+    EOS_THRESHOLD = 0.0
     MIN_FRAMES = 6  # fim anunciado antes disso é engano do modelo
     WARMUP = 12  # quadros que o decodificador precisa ouvir antes para continuar sem estalo
     # Partindo do zero, o modelo engole ou troca a primeira palavra ("Preencho" vira "Encho"): 15 de 40 frases refeitas.
