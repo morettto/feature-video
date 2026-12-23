@@ -34,7 +34,7 @@ jobs:
           node-version: 20 # a menor versão que a skill aceita
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.10" # a menor versão que a voz clonada aceita
+          python-version: "3.12"
       - name: Preparar os estúdios, como o agente faz
         run: |
           node $FV voice use antonio
