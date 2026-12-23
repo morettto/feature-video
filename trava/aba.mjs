@@ -11,7 +11,7 @@ async function estado(page, cdp) {
   return `${await foto(cdp)} dentro ${await page.evaluate(() => `${innerWidth}x${innerHeight} fora ${outerWidth}x${outerHeight} dpr ${devicePixelRatio}`)} janela ${JSON.stringify(w.bounds)}`;
 }
 for (const botao of ["#a", "#b"]) for (const conserto of ["nada", "viewport", "janela", "emular"]) {
-  const browser = await chromium.launch({ args: ["--force-device-scale-factor=1.25", "--disable-lcd-text"] });
+  const browser = await chromium.launch({ channel: "chromium", args: ["--lang=pt-BR", "--force-device-scale-factor=1.25", "--disable-lcd-text"] });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.25 });
   const page = await context.newPage(); await page.setContent(PAGINA);
   let cdp = await context.newCDPSession(page); console.log(`TESTE ${botao} ${conserto} | antes: ${await estado(page, cdp)}`);
