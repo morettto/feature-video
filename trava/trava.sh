@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Reproduz a montagem que trava no Linux, fotografa o ffmpeg parado e repete o mesmo comando com uma mudança de cada vez.
 cd testes/app-casos; PORT=4420 node server.mjs & sleep 2; cd ../..
-E=testes/app-casos/.feature-video-studio
+E=testes/app-casos/.feature-video-studio; mkdir -p $E/tmp; cp testes/app-casos/roteiro.ts $E/tmp/roteiro.ts
 FV_STEP_LIMIT_MIN=4 node skills/feature-video/scripts/fv.mjs run all --project testes/app-casos > saida.log 2>&1 &
 for i in $(seq 1 80); do
-  sleep 3; grep -q "VIDEO PRONTO\|\[erro\]\|PAROU" saida.log && break
+  sleep 3; grep -q "VIDEO PRONTO\|\[erro\]\|PAROU\|Falta o roteiro" saida.log && break
   P=$(pgrep -f "ffmpeg.*filtro" | head -1); [ -z "$P" ] && continue
   if [ "$P" = "$ANTES" ]; then V=$((V+1)); else V=0; ANTES=$P; fi
   [ "$V" -ge 15 ] && break   # o mesmo ffmpeg há mais de 45 s
