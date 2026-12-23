@@ -140,7 +140,7 @@ O roteiro é um arquivo TypeScript, `.feature-video-studio/tmp/roteiro.ts`. O fo
 
 - Windows 10 ou 11, Linux (x64 ou arm64) ou macOS.
 - Node.js 20 ou mais novo. O instalador `npx skills` pede o 22.20.
-- Python 3.9 ou mais novo (3.10 para a voz clonada). Se faltar, o agente pede permissão para instalar.
+- Python 3.9 ou mais novo. A voz clonada precisa de uma versão entre a 3.10 e a 3.14, que pode estar instalada ao lado de outra. Se faltar, o agente pede permissão para instalar.
 - Internet na primeira preparação. O FFmpeg e o navegador são baixados para o estúdio, e o Edge ou o Chrome instalado serve de reserva.
 
 ## Mudar a skill

@@ -185,7 +185,7 @@ const cases: [string, Step[], RegExp][] = [
   ["nao-sumiu-duas-celulas", [tabelas, { say: "A tabela 175 não está mais na lista.", gone: "175 Particular Blumenau 1" }], /"175 Particular Blumenau 1" ainda está na tela/],
   ["so-rolou-para-fora", [tabelas, { say: "Clico em Editar tabela 175, e o painel de operadoras sumiu.", do: (t) => t.click(t.page.getByRole("link", { name: "Editar tabela 175" })), gone: "Não há operadoras vinculadas" }], /"Não há operadoras vinculadas" ainda está na página, fora da parte que aparece no vídeo/],
   // alvo que uma pessoa não conseguiria usar
-  ["alvo-inexistente", [tabelas, { say: "Clico em Exportar.", do: (t) => t.click(t.page.getByRole("button", { name: "Exportar" })), show: row("Código"), has: "Código" }], /não apareceu na tela em \ds[\s\S]*na tela agora[\s\S]*"Filtrar"/],
+  ["alvo-inexistente", [tabelas, { say: "Clico em Exportar.", do: (t) => t.click(t.page.getByRole("button", { name: "Exportar" })), show: row("Código"), has: "Código" }], /não apareceu na tela em \d+s[\s\S]*na tela agora[\s\S]*"Filtrar"/],
   ["alvo-ambiguo", [tabelas, { say: "Clico em Editar.", do: (t) => t.click(t.page.getByRole("link", { name: "Editar" })), show: row("Código"), has: "Código" }], /casa com \d+ elementos visíveis \("Editar tabela 175", /],
   ["menu-sem-o-item", [{ say: "No menu Cadastros, eu abro Fretes.", do: (t) => t.menu("Cadastros", "Fretes"), show: row("Código"), has: "Código" }], /o menu não mostra "Fretes"[\s\S]*na tela agora[\s\S]*"Pacientes"/],
   // estado que passa logo

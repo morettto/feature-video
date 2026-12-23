@@ -41,10 +41,14 @@ jobs:
           for app in app-clinica app-casos; do
             node $FV setup --project testes/$app || { node $FV install-system chromium-deps --project testes/$app && node $FV setup --project testes/$app; }
           done
+      # cada grupo roda mesmo se o anterior falhar: uma execução mostra tudo que há para corrigir
       - run: node testes/rodar.mjs unidade
       - run: node testes/rodar.mjs portoes
+        if: ${{ !cancelled() }}
       - run: node testes/rodar.mjs video
+        if: ${{ !cancelled() }}
       - run: node testes/rodar.mjs leve
+        if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

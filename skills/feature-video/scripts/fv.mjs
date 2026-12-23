@@ -234,23 +234,30 @@ function windowsPythonCandidates() {
       if (/^Python3\d+/i.test(name) && exists(exe)) found.push([exe, []]);
     }
   }
-  return found.sort((a, b) => b[0].localeCompare(a[0], undefined, { numeric: true }));
+  const listed = [...String(sh("py", ["-0p"]).stdout ?? "").matchAll(/[a-z]:\\.*?python\.exe/gi)].map((m) => [m[0], []]);
+  return [...listed, ...found.sort((a, b) => b[0].localeCompare(a[0], undefined, { numeric: true }))];
 }
 
-/** Python 3.9+ do sistema (py -3, python3, python, instalações do winget ainda fora do PATH). */
+/** Do 3.10 a este, todos os pacotes da voz clonada têm instalação pronta. Um Python recém-lançado leva meses para ter. */
+const LAST_PYTHON = 14;
+
+/** Python do sistema (py -3, python3, python, instalações do winget ainda fora do PATH). O 3.9 ou um novo demais, só sem outro. */
 function findSystemPython() {
   const candidates = IS_WIN
     ? [["py", ["-3"]], ["python", []], ["python3", []], ...windowsPythonCandidates()]
-    : [["python3", []], ["python", []], ["python3.13", []], ["python3.12", []], ["python3.11", []], ["python3.10", []]];
+    : ["python3", "python", ...[14, 13, 12, 11, 10].map((n) => `python3.${n}`)].map((cmd) => [cmd, []]);
+  let other = null;
   for (const [cmd, pre] of candidates) {
     const r = sh(cmd, [...pre, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3]); print(sys.executable)"]);
     const [version, executable] = String(r.stdout ?? "").trim().split(/\r?\n/);
     if (r.status === 0 && /^\d+\.\d+\.\d+$/.test(version ?? "")) {
       const [major, minor] = version.split(".").map(Number);
-      if (major === 3 && minor >= 9) return { cmd, args: pre, version, executable: executable?.trim() || cmd };
+      const found = { cmd, args: pre, version, minor, executable: executable?.trim() || cmd };
+      if (major === 3 && minor >= 10 && minor <= LAST_PYTHON) return found;
+      if (major === 3 && minor >= 9) other ??= found;
     }
   }
-  return null;
+  return other;
 }
 
 function venvPython(studioDir) {
@@ -1118,7 +1125,7 @@ function voiceSetup(ctx) {
     return 1;
   }
   const sys = findSystemPython();
-  if (!sys || Number(sys.version.split(".")[1]) < 10) {
+  if (!sys || sys.minor < 10) {
     out(`!! a voz precisa do Python 3.10+. Peça permissão ao usuário e rode: node ${fvRef(ctx)} install-system python`);
     return 3;
   }
@@ -1126,7 +1133,9 @@ function voiceSetup(ctx) {
   const label = hw.engine === "omni" ? `fiel (OmniVoice, ${hw.gpu ? `GPU NVIDIA ${Math.round(hw.vram / 1024)} GB` : `CPU ${hw.threads} threads`})` : `leve (Pocket TTS, CPU ${hw.threads} threads, ${hw.ramGb} GB)`;
   out(`  hardware: ${hw.threads} threads, ${hw.ramGb} GB de RAM${hw.vram ? `, NVIDIA ${Math.round(hw.vram / 1024)} GB` : ""}  ->  motor ${label}${hw.forced ? " (escolhido)" : ""}`);
   out(`\n[1/2] Ambiente Python da voz`);
-  if (!exists(voicePython())) {
+  // ambiente que não roda (o Python dele foi desinstalado) ou feito com um Python novo demais: refaz com o atual
+  const made = Number(sh(voicePython(), ["-c", "import sys; print(sys.version_info[1])"]).stdout);
+  if (!made || (made > LAST_PYTHON && sys.minor <= LAST_PYTHON)) {
     fs.mkdirSync(FV_HOME, { recursive: true });
     if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
     const r = sh(sys.cmd, [...sys.args, "-m", "venv", VOICE_VENV]);
@@ -1138,13 +1147,19 @@ function voiceSetup(ctx) {
   const pip = (args) => live(voicePython(), ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", ...args]);
   const has = (mods) => sh(voicePython(), ["-c", `import ${mods}`], { env: voiceEnv() }).status === 0;
   const fail = () => {
+    if (sys.minor > LAST_PYTHON) {
+      const fix = process.platform === "linux" ? `instalar também o Python 3.${LAST_PYTHON}, que fica ao lado do atual` : `rodar: node ${fvRef(ctx)} install-system python`;
+      out(`!! o Python ${sys.version} é novo demais para os pacotes da voz. Peça permissão ao usuário para ${fix}. Depois, rode \`voice setup\` de novo.`);
+      return 3;
+    }
     out("!! falhou ao instalar o motor de voz. Verifique a internet e rode `voice setup` de novo.");
     return 1;
   };
   // Conferência da fala (Whisper) e áudio: os dois motores usam.
-  if (!has("faster_whisper, soundfile, scipy, numpy") && pip(["faster-whisper", "soundfile", "scipy", "numpy", "huggingface_hub"]) !== 0) return fail();
+  // `--only-binary`: sem pacote pronto para este Python, falha na hora em vez de tentar compilar.
+  if (!has("faster_whisper, soundfile, scipy, numpy") && pip(["--only-binary=:all:", "faster-whisper", "soundfile", "scipy", "numpy", "huggingface_hub"]) !== 0) return fail();
   if (hw.engine === "pocket") {
-    if (!has("onnxruntime, sentencepiece") && pip(["onnxruntime", "sentencepiece"]) !== 0) return fail();
+    if (!has("onnxruntime, sentencepiece") && pip(["--only-binary=:all:", "onnxruntime", "sentencepiece"]) !== 0) return fail();
   } else {
     if (!has("torch, torchaudio")) {
       // GPU: roda CUDA. Sem GPU: roda CPU (no Linux a roda CPU tem ~200 MB; a padrão traz CUDA, ~3 GB).

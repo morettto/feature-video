@@ -31,6 +31,7 @@ Com 24 threads e voz pronta, o pico de memória caiu de 5,3 para 2,3 GB, e o MP4
 - **Fala sem travar.** Cada frase é gerada inteira, e o vídeo não passa de 2 segundos sem fala.
 - **Números por extenso para qualquer voz.** Valores em real, dólar e euro, negativos, datas, horas, prazos, parcelas ("3/12"), versões, medidas, CPF, códigos, e-mails e endereços chegam prontos à voz, com a concordância certa ("duas empresas"). Na voz clonada, um número diferente do roteiro reprova a fala, e um número dito com uma pausa no meio também: a pausa é medida no som, porque a transcrição escreve "468" mesmo quando a voz para no meio dele.
 - **Voz clonada sem placa de vídeo.** O motor leve engolia ou trocava a primeira palavra, e 15 de 40 frases precisavam ser refeitas. Agora cada frase continua outra já falada e conferida, e são 3 de 40. As frases são geradas duas ou três por vez, enquanto o Whisper confere as anteriores. Preparar uma voz pedia 5 GB de memória e agora pede 1 GB.
+- **Voz clonada em computador com Python 3.15.** Os pacotes da voz ainda não existem para essa versão, e a instalação falhava com um erro de compilação. Agora a skill usa outro Python do computador, da 3.10 à 3.14. Se não houver, diz em segundos o que instalar.
 - **Ritmo de apresentação.** A voz clonada que fala depressa demais é desacelerada, sem mudar o tom.
 - **Página de voz refeita.** Ela ouve, escolhe, grava, remove e mostra o que está acontecendo durante a preparação.
 
