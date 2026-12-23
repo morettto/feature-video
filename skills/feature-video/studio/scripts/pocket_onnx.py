@@ -24,7 +24,9 @@ import sentencepiece as spm
 class PocketOnnx:
     TOKENS_PER_SECOND_ESTIMATE = 3.0
     GEN_SECONDS_PADDING = 2.0
-    EOS_THRESHOLD = -4.0
+    # O código oficial usa -4, e em português isso encerra até 1 s antes da hora: "escolho Calcular cobrança" perdia a última
+    # palavra em toda tentativa. Com 0, em 240 frases de duas vozes, o fim sempre chega e as erradas caem de 26 para 19.
+    EOS_THRESHOLD = 0.0
     MIN_FRAMES = 6  # fim anunciado antes disso é engano do modelo
     WARMUP = 12  # quadros que o decodificador precisa ouvir antes para continuar sem estalo
     # Partindo do zero, o modelo engole ou troca a primeira palavra ("Preencho" vira "Encho"): 15 de 40 frases refeitas.
@@ -188,7 +190,7 @@ class PocketOnnx:
 
     # ------------------------------------------------------------------ geração
 
-    def _latents(self, base: dict, text: str, rng: np.random.Generator, temperature: float, lead: np.ndarray | None = None) -> np.ndarray:
+    def _latents(self, base: dict, text: str, rng: np.random.Generator, temperature: float, lead: np.ndarray | None = None, stop: float = EOS_THRESHOLD) -> np.ndarray:
         prepared, guess = self._prepare(text)
         after_eos = self.recommended_after_eos or (guess + 2)
         if lead is not None:
@@ -214,7 +216,7 @@ class PocketOnnx:
             r = self.flow_lm_main.run(None, {"sequence": curr, "text_embeddings": empty_txt, **state})
             cond, eos_logit = r[0], r[1]
             self._update(state, r, self.flow_manifest, 2)
-            if eos is None and step >= self.MIN_FRAMES and eos_logit[0][0] > self.EOS_THRESHOLD:
+            if eos is None and step >= self.MIN_FRAMES and eos_logit[0][0] > stop:
                 eos = step
             if eos is not None and step >= eos + after_eos:
                 break
@@ -257,7 +259,7 @@ class PocketOnnx:
 
     def lead(self, state: dict[str, np.ndarray], seed: int) -> tuple[np.ndarray, np.ndarray]:
         """Uma tentativa da frase-guia: (amostras do modelo, áudio). Quem chama ouve e guarda a que saiu certa."""
-        latents = self._latents(state, self.LEAD, np.random.default_rng(seed), 0.3)
+        latents = self._latents(state, self.LEAD, np.random.default_rng(seed), 0.3, stop=-4.0)  # sem sobra no fim: as outras frases começam daqui
         return latents, self._decode(latents)
 
     def sentence(self, text: str, voice: tuple[dict, np.ndarray | None], seed: int, temperature: float, tries: int = 4) -> np.ndarray:
