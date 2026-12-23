@@ -36,6 +36,5 @@ jobs:
           python -m edge_tts --voice pt-BR-AntonioNeural --text "Bom dia. Eu abro o sistema, entro no menu de cadastros e procuro a tabela que acabou de ser criada. A lista mostra o nome da empresa, a data de início e o valor combinado. Depois eu volto para a tela inicial, confiro o resultado do cálculo e encerro a demonstração." --write-media "$FV_HOME/amostra.mp3"
           node $FV voice setup --project testes/app-clinica
           py="$FV_HOME/voice-v3/bin/python"; [ -x "$py" ] || py="$FV_HOME/voice-v3/Scripts/python.exe"
-          "$py" -c "import faster_whisper.audio as a, soundfile as sf; sf.write('amostra.wav', a.decode_audio('$FV_HOME/amostra.mp3', 24000), 24000)"
-          "$py" skills/feature-video/studio/scripts/voice_clone.py create --name leve --audio amostra.wav --consent "voz sintética de teste"
+          "$py" skills/feature-video/studio/scripts/voice_clone.py create --name leve --audio "$FV_HOME/amostra.mp3" --consent "voz sintética de teste"
           "$py" perfil/perfil.py
