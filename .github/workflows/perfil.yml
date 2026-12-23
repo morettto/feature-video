@@ -1,0 +1,41 @@
+# Temporário, só nesta branch: onde vai o tempo da voz clonada leve num computador de 4 threads.
+name: perfil
+on:
+  push:
+    branches: [perfil-voz]
+permissions:
+  contents: read
+jobs:
+  perfil:
+    name: ${{ matrix.sistema }}
+    runs-on: ${{ matrix.sistema }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sistema: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FV: skills/feature-video/scripts/fv.mjs
+      FV_VOICE_ENGINE: pocket
+      FV_VOICE_DEVICE: cpu
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: |
+          (lscpu 2>/dev/null || powershell -c "Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors") | grep -i "name\|core\|logical" | cut -c1-200
+          grep -o "avx512[a-z_]*\|avx_vnni\|avx2" /proc/cpuinfo 2>/dev/null | sort | uniq -c || true
+          export FV_HOME="$HOME/fv-leve"; if [ "$RUNNER_OS" = Windows ]; then export FV_HOME="$(cygpath -m "$HOME")/fv-leve"; fi
+          mkdir -p "$FV_HOME"
+          pip install -q edge-tts
+          python -m edge_tts --voice pt-BR-AntonioNeural --text "Bom dia. Eu abro o sistema, entro no menu de cadastros e procuro a tabela que acabou de ser criada. A lista mostra o nome da empresa, a data de início e o valor combinado. Depois eu volto para a tela inicial, confiro o resultado do cálculo e encerro a demonstração." --write-media "$FV_HOME/amostra.mp3"
+          node $FV voice setup --project testes/app-clinica
+          py="$FV_HOME/voice-v3/bin/python"; [ -x "$py" ] || py="$FV_HOME/voice-v3/Scripts/python.exe"
+          "$py" -c "import faster_whisper.audio as a, soundfile as sf; sf.write('amostra.wav', a.decode_audio('$FV_HOME/amostra.mp3', 24000), 24000)"
+          "$py" skills/feature-video/studio/scripts/voice_clone.py create --name leve --audio amostra.wav --consent "voz sintética de teste"
+          "$py" perfil/perfil.py
