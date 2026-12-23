@@ -20,9 +20,5 @@ jobs:
       - run: |
           node $FV voice use antonio
           node $FV setup --project testes/app-casos > /dev/null || { node $FV install-system chromium-deps --project testes/app-casos > /dev/null 2>&1; node $FV setup --project testes/app-casos | tail -n 3; }
-      - run: bash trava/trava.sh
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: foto
-          path: foto/
+      - run: node trava/aba.mjs
+      - run: timeout -s KILL 900 node testes/rodar.mjs video

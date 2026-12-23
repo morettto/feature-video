@@ -21,7 +21,9 @@ import { delivered, RAW, STUDIO, TMP } from "./video";
 const PARTS = path.join(TMP, "trechos");
 /** Com a leitura em uma tarefa e o x264 em duas, cada montagem usa 2,6 núcleos, que é o que workersFor conta. */
 const ONE_THREAD = ["-threads", "1"];
-const IMAGES = [...ONE_THREAD, "-f", "concat", "-safe", "0", "-i"];
+// reinit_filter 0: se uma imagem vem com outro tamanho, o FFmpeg refaria todos os filtros no meio do trecho. Com o tpad sem
+// fim isso nunca acaba, e a conta de quadros do mouse e das marcas voltaria a zero. O scale da faixa já acerta o tamanho.
+const IMAGES = [...ONE_THREAD, "-reinit_filter", "0", "-f", "concat", "-safe", "0", "-i"];
 /** Cores do navegador para o padrão de vídeo HD (BT.709, faixa limitada). O JPEG da gravação vem em BT.601. */
 const TO_YUV = "scale=out_color_matrix=bt709:out_range=tv,format=";
 const JPEG_TO_YUV = `scale=${APP.width}:${APP.height}:flags=lanczos:in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p`;
