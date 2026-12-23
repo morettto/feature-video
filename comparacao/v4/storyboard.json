@@ -1,0 +1,110 @@
+{
+ "featureTitle": "Tabela de preços por operadora de saúde",
+ "featureSubtitle": "A tabela vinculada à operadora do paciente tem prioridade sobre a particular",
+ "appUrl": "http://localhost:4410",
+ "voice": "pt-BR-AntonioNeural",
+ "before": "Toda consulta era cobrada pela tabela particular da clínica.",
+ "after": "A tabela vinculada à operadora de saúde do paciente vence a particular quando cobre o exame.",
+ "changesSummary": [
+  "Painel Operadoras vinculadas na tabela",
+  "Cálculo prioriza a tabela da operadora",
+  "Chave para voltar ao comportamento anterior"
+ ],
+ "acceptanceCriteria": [
+  {
+   "id": "CA-01",
+   "label": "Tabela da operadora vence a particular"
+  },
+  {
+   "id": "CA-02",
+   "label": "Consulta sem operadora usa a particular"
+  },
+  {
+   "id": "CA-03",
+   "label": "Vincular operadora pela tela da tabela"
+  },
+  {
+   "id": "CA-04",
+   "label": "Chave desligada volta ao comportamento anterior"
+  },
+  {
+   "id": "CA-05",
+   "label": "CPF obrigatório no cadastro de paciente"
+  }
+ ],
+ "scenes": [
+  {
+   "id": "intro",
+   "type": "intro",
+   "title": "Abertura",
+   "narration": "Antes, toda consulta era cobrada pela tabela particular, mesmo quando a operadora de saúde tinha valores próprios. Agora, a tabela vinculada à operadora do paciente tem prioridade. O objetivo é cobrar o valor certo para cada operadora."
+  },
+  {
+   "id": "ca-01",
+   "type": "demo",
+   "title": "Operadoras da tabela",
+   "criterionId": "CA-01",
+   "lookFor": "painel Operadoras vinculadas",
+   "opening": "Neste critério, vamos validar que a tabela da operadora vence a particular quando as duas cobrem o mesmo exame da consulta.",
+   "narration": "No menu Cadastros, | eu abro Tabelas de preços. | Digito 215 no código, | e clico em Filtrar. | Abro a tabela, | e o painel lista as duas operadoras."
+  },
+  {
+   "id": "ca-01b",
+   "type": "demo",
+   "title": "Recalcular a consulta",
+   "criterionId": "CA-01",
+   "lookFor": "Tabela 215, R$ 240,00",
+   "narration": "No menu Operação, | eu abro Cálculo de cobrança. | Digito a consulta 48217, | e clico em Buscar. | Abro o menu Ações, | escolho Calcular cobrança, | confirmo em Calcular, | espero o cálculo terminar e dou OK na mensagem de sucesso, | e a tabela 215 aparece com duzentos e quarenta reais."
+  },
+  {
+   "id": "ca-02",
+   "type": "demo",
+   "title": "Consulta sem operadora",
+   "criterionId": "CA-02",
+   "lookFor": "Tabela 214, R$ 380,00",
+   "opening": "Agora vamos validar que a consulta sem operadora de saúde continua usando a tabela particular da clínica.",
+   "narration": "No menu Operação, | eu abro Cálculo de cobrança. | Digito a consulta 48230, | e clico em Buscar. | Abro o menu Ações, | escolho Calcular cobrança, | confirmo em Calcular, | espero o cálculo terminar e dou OK na mensagem de sucesso, | e a tabela 214 aparece com trezentos e oitenta reais."
+  },
+  {
+   "id": "ca-03",
+   "type": "demo",
+   "title": "Vincular operadora",
+   "criterionId": "CA-03",
+   "lookFor": "Vale Sul Saúde no painel",
+   "opening": "Aqui vamos validar que o usuário consegue vincular uma operadora de saúde pela própria tela da tabela de preços.",
+   "narration": "No menu Cadastros, | eu abro Tabelas de preços. | Digito 216 no código, | e clico em Filtrar. | Abro a tabela, | escolho a Vale Sul Saúde, | clico em Vincular, | e ela aparece no painel de operadoras."
+  },
+  {
+   "id": "ca-05",
+   "type": "demo",
+   "title": "CPF obrigatório",
+   "criterionId": "CA-05",
+   "lookFor": "erro abaixo do CPF",
+   "opening": "Por fim, vamos validar que o cadastro de paciente não pode ser salvo sem o CPF, porque ele identifica a cobrança.",
+   "narration": "No menu Cadastros, | eu abro Pacientes. | Digito o nome do paciente, | e clico em Salvar sem informar o CPF. | O sistema bloqueia e avisa que o CPF é obrigatório."
+  },
+  {
+   "id": "ca-04",
+   "type": "demo",
+   "title": "Desligar a chave",
+   "criterionId": "CA-04",
+   "lookFor": "chave Desligado",
+   "opening": "Neste critério, vamos validar que, com a chave desligada, o cálculo volta a usar a tabela particular, como era antes.",
+   "narration": "No menu Configurações, | eu abro Parâmetros. | Clico na chave da tabela por operadora, | e ela passa para Desligado."
+  },
+  {
+   "id": "ca-04b",
+   "type": "demo",
+   "title": "Recalcular com a chave desligada",
+   "criterionId": "CA-04",
+   "lookFor": "Tabela 214, R$ 380,00",
+   "narration": "No menu Operação, | eu abro Cálculo de cobrança. | Digito a consulta 48217, | e clico em Buscar. | Abro o menu Ações, | escolho Calcular cobrança, | confirmo em Calcular, | espero o cálculo terminar e dou OK na mensagem de sucesso, | e volta a tabela 214, com trezentos e oitenta reais."
+  },
+  {
+   "id": "outro",
+   "type": "outro",
+   "title": "Encerramento",
+   "narration": "Todos os critérios foram validados no sistema. A tabela da operadora de saúde agora tem prioridade no cálculo."
+  }
+ ]
+}

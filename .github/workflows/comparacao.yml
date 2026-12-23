@@ -1,0 +1,56 @@
+# Temporário, só nesta branch: a 4.0.0 e a 5.0.0 no mesmo computador, em cada sistema.
+name: comparacao
+on:
+  push:
+    branches: [comparacao-4x5]
+permissions:
+  contents: read
+jobs:
+  comparar:
+    name: ${{ matrix.sistema }}
+    runs-on: ${{ matrix.sistema }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        sistema: [windows-latest, ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FV: skills/feature-video/scripts/fv.mjs
+      FV_TIMEOUT_MS: 10000
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Preparar a 5.0.0
+        run: |
+          node $FV voice use antonio
+          node $FV setup --project testes/app-clinica || { node $FV install-system chromium-deps --project testes/app-clinica && node $FV setup --project testes/app-clinica; }
+      - name: Preparar a 4.0.0
+        run: |
+          mkdir -p ../antiga/proj
+          git archive 53318c5 skills/feature-video | tar -x -C ../antiga
+          cd ../antiga/proj && git init -q && echo '{"name":"clinica","version":"1.0.0"}' > package.json
+          node ../skills/feature-video/scripts/fv.mjs setup --project "$PWD"
+          mkdir -p .feature-video-studio/tmp && cp "$GITHUB_WORKSPACE"/comparacao/v4/* .feature-video-studio/tmp/
+          ls .feature-video-studio/scripts | head -20
+      - name: Preparar a voz clonada leve, com uma voz de exemplo
+        env:
+          FV_VOICE_ENGINE: pocket
+          FV_VOICE_DEVICE: cpu
+        run: |
+          export FV_HOME="$HOME/fv-leve"; if [ "$RUNNER_OS" = Windows ]; then export FV_HOME="$(cygpath -m "$HOME")/fv-leve"; fi
+          mkdir -p "$FV_HOME"; py=testes/app-clinica/.feature-video-studio/.venv/bin/python; [ -x "$py" ] || py=testes/app-clinica/.feature-video-studio/.venv/Scripts/python.exe
+          "$py" -m edge_tts --voice pt-BR-AntonioNeural --text "Bom dia. Eu abro o sistema, entro no menu de cadastros e procuro a tabela que acabou de ser criada. A lista mostra o nome da empresa, a data de início e o valor combinado. Depois eu volto para a tela inicial, confiro o resumo do dia e aviso a equipe que está tudo certo. Se aparecer alguma dúvida, a gente conversa na reunião da tarde, com calma." --write-media "$FV_HOME/amostra.mp3"
+          node $FV voice setup --project testes/app-clinica
+          node $FV voice clone "$FV_HOME/amostra.mp3" --name leve --consent --project testes/app-clinica
+          node $FV voice use leve --project testes/app-clinica
+      - run: node comparacao/comparar.mjs ../antiga
