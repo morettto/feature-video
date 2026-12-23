@@ -74,12 +74,16 @@ function tsx(name, env = {}) {
 
 async function withApp(name, port, fn) {
   const up = () => fetch(`http://localhost:${port}/`).then(() => true, () => false);
-  const mine = !(await up()) && spawn(process.execPath, [path.join(HERE, name, "server.mjs")], { stdio: "ignore", env: { ...process.env, PORT: String(port) } });
+  if (await up()) {
+    console.error(`A porta ${port} está ocupada. Pare o programa que a usa: um ${name} iniciado antes da última mudança daria um resultado falso.`);
+    return 1;
+  }
+  const app = spawn(process.execPath, [path.join(HERE, name, "server.mjs")], { stdio: "ignore", env: { ...process.env, PORT: String(port) } });
   for (let i = 0; i < 50 && !(await up()); i++) await new Promise((r) => setTimeout(r, 100));
   try {
     return await fn();
   } finally {
-    if (mine) mine.kill();
+    app.kill();
   }
 }
 
