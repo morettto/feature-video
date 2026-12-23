@@ -87,14 +87,16 @@ export function limiter(n: number): <T>(task: () => Promise<T>) => Promise<T> {
 }
 
 /**
- * Quantos processos pesados rodam juntos sem tomar conta do computador: no máximo 60% dos núcleos e metade da
+ * Quantos processos pesados rodam juntos sem tomar conta do computador: no máximo dois terços dos núcleos e metade da
  * memória livre (FV_FREE_MB, já sem a parte que a voz clonada vai usar). FV_WORKERS força um número.
- * Montagem para em 2: codificar 1080p é limitado pela memória. Num Ryzen de 24 threads, 1 por vez faz 141 quadros por
- * segundo, 2 fazem 228 e 3 fazem 212. Com 8 threads, 2 juntas só rendem 10% mais que 1 e gastam o dobro.
+ * Navegador: com 8 threads, gravar 5 critérios leva 66 s com 1, 43 s com 2 e 36 s com 4, com a mesma fluidez. Com 4
+ * threads, 2 levam 45 s; com 3 a captura já perde quadros.
+ * Montagem: com 8 threads, 2 juntas levam 30 s em vez de 40 s; com 4 threads não ganham nada. Com 24, 3 são mais lentas
+ * que 2, porque codificar 1080p é limitado pela memória.
  */
 export function workersFor(what: "navegador" | "montagem", jobs: number): number {
-  const need = { navegador: { cores: 2.5, mb: 450, max: 4 }, montagem: { cores: 3, mb: 500, max: 2 } }[what];
-  const cores = os.availableParallelism() * 0.6;
+  const need = { navegador: { cores: 1.3, mb: 450, max: 4 }, montagem: { cores: 2.6, mb: 500, max: 2 } }[what];
+  const cores = (os.availableParallelism() * 2) / 3;
   const freeMb = Number(process.env.FV_FREE_MB ?? (process.availableMemory?.() ?? os.freemem()) / 2 ** 20);
   const fit = Number(process.env.FV_WORKERS) || Math.min(need.max, cores / need.cores, freeMb / 2 / need.mb);
   return Math.max(1, Math.min(jobs, Math.floor(fit)));

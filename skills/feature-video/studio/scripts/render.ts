@@ -19,7 +19,7 @@ import { AUDIO_HZ, ffmpeg, limiter, sumExpr, workersFor } from "./media";
 import { delivered, RAW, STUDIO, TMP } from "./video";
 
 const PARTS = path.join(TMP, "trechos");
-/** Com a leitura em uma tarefa e o x264 em duas, cada montagem usa perto de 3 núcleos, que é o que workersFor conta. */
+/** Com a leitura em uma tarefa e o x264 em duas, cada montagem usa 2,6 núcleos, que é o que workersFor conta. */
 const ONE_THREAD = ["-threads", "1"];
 const IMAGES = [...ONE_THREAD, "-f", "concat", "-safe", "0", "-i"];
 /** Cores do navegador para o padrão de vídeo HD (BT.709, faixa limitada). O JPEG da gravação vem em BT.601. */
@@ -201,7 +201,7 @@ async function main(): Promise<void> {
   const audioReady = ffmpeg(["-f", "s16le", "-ar", String(AUDIO_HZ), "-ac", "1", "-i", path.join(TMP, "voz.pcm"), "-c:a", "aac", "-b:a", "160k", audio]);
 
   const jobs = m.chapters.flatMap((c) => (c.demo ? [{ c, app: false }, { c, app: true }] : [{ c, app: false }]));
-  const canvas = new Canvas(workersFor("navegador", jobs.length), m.brand?.accent);
+  const canvas = new Canvas(workersFor("montagem", jobs.length), m.brand?.accent);
   const slot = limiter(workersFor("montagem", jobs.length));
   let reused = 0;
   try {

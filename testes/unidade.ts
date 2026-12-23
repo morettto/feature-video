@@ -241,6 +241,21 @@ test("cada feature tem a sua pasta", () => {
   assert.equal(outOf("x".repeat(60)), `out/${"x".repeat(40)}`);
 });
 
+test("o trabalho ao mesmo tempo acompanha o computador, sem passar de dois terços dos núcleos", () => {
+  const real = os.availableParallelism;
+  process.env.FV_FREE_MB = "8000";
+  try {
+    const at = (threads: number) => {
+      os.availableParallelism = () => threads;
+      return [workersFor("navegador", 9), workersFor("montagem", 9)];
+    };
+    assert.deepEqual([2, 4, 6, 8, 12, 24].map(at), [[1, 1], [2, 1], [3, 1], [4, 2], [4, 2], [4, 2]]);
+  } finally {
+    os.availableParallelism = real;
+    delete process.env.FV_FREE_MB;
+  }
+});
+
 test("pouca memória livre: um navegador por vez", () => {
   process.env.FV_FREE_MB = "-800"; // a voz clonada vai usar mais do que sobra
   assert.equal(workersFor("navegador", 9), 1);
