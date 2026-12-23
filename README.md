@@ -85,10 +85,10 @@ Tempo para gerar do zero um vídeo de 3 a 4 minutos, com 5 critérios e 41 frase
 | Ryzen 9 5900X, 24 threads, 16 GB | pronta | 1:23 |
 | O mesmo, limitado a 8 threads | pronta | 1:59 |
 | O mesmo, limitado a 4 threads | pronta | 2:11 |
-| O mesmo, com uma GTX 1660 SUPER | clonada, OmniVoice | 2:51 e 4:15, em duas medidas |
+| O mesmo, com uma GTX 1660 SUPER | clonada, OmniVoice | 2:50 a 4:15, em três medidas |
 | O mesmo, limitado a 8 threads e sem usar a placa de vídeo | clonada, Pocket TTS | 3:43 |
 
-As medidas foram feitas com navegador e outros programas abertos, alguns deles usando a placa de vídeo. A skill usou em média 4 dos 24 núcleos lógicos no primeiro caso.
+As medidas foram feitas com navegador e outros programas abertos, alguns deles usando a placa de vídeo. A skill usou em média 4 dos 24 núcleos lógicos no primeiro caso. No mesmo computador, um vídeo de 6 minutos com 14 critérios levou 1:21 com voz pronta e 4:27 com voz clonada.
 
 A fala e a gravação rodam ao mesmo tempo, com vários critérios em paralelo e em prioridade baixa. A quantidade de processos simultâneos sai do número de núcleos e da memória livre naquele momento, com no máximo quatro navegadores e duas montagens. Quando a gravação e a voz clonada não cabem juntas na memória livre, a voz espera a gravação. Depois de uma correção, só o que mudou é refeito.
 
