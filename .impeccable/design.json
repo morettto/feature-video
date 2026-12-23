@@ -1,0 +1,362 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-23T06:36:13.649Z",
+  "title": "Design System: feature-video",
+  "extensions": {
+    "colorMeta": {
+      "cor": {
+        "role": "primary",
+        "displayName": "Cor da empresa (padrão petróleo)",
+        "canonical": "#0E6F7C",
+        "tonalRamp": [
+          "#000f14",
+          "#002b34",
+          "#004b57",
+          "#016a77",
+          "#398e9b",
+          "#61b3c1",
+          "#9bd6e1",
+          "#d0f7fe"
+        ]
+      },
+      "fundo": {
+        "role": "primary",
+        "displayName": "Fundo da marca",
+        "canonical": "oklch(0.31 0.068 209.46)",
+        "tonalRamp": [
+          "#000f13",
+          "#002a31",
+          "#004953",
+          "#256872",
+          "#4b8c96",
+          "#70b1bc",
+          "#a4d4dd",
+          "#d5f5fb"
+        ]
+      },
+      "fosso": {
+        "role": "primary",
+        "displayName": "Fosso",
+        "canonical": "oklch(0.215 0.045 209.46)",
+        "tonalRamp": [
+          "#010e10",
+          "#0d282d",
+          "#20464d",
+          "#3e656b",
+          "#60888f",
+          "#84adb4",
+          "#b2d1d7",
+          "#def3f7"
+        ]
+      },
+      "realce": {
+        "role": "secondary",
+        "displayName": "Realce",
+        "canonical": "oklch(0.62 0.08 209.46)",
+        "tonalRamp": [
+          "#000f14",
+          "#002b34",
+          "#004a57",
+          "#0c6a76",
+          "#3d8d9a",
+          "#64b3c0",
+          "#9dd6e0",
+          "#d1f7fd"
+        ]
+      },
+      "claro": {
+        "role": "secondary",
+        "displayName": "Claro",
+        "canonical": "oklch(0.87 0.055 209.46)",
+        "tonalRamp": [
+          "#000e11",
+          "#04292f",
+          "#134850",
+          "#35666f",
+          "#588a92",
+          "#7cafb7",
+          "#acd2d9",
+          "#daf4f9"
+        ]
+      },
+      "linha": {
+        "role": "neutral",
+        "displayName": "Linha",
+        "canonical": "oklch(0.87 0.03 209.46)",
+        "tonalRamp": [
+          "#040d0f",
+          "#17272a",
+          "#2d4448",
+          "#4a6367",
+          "#6c858a",
+          "#90aaaf",
+          "#bbcfd2",
+          "#e4f1f4"
+        ]
+      },
+      "papel": {
+        "role": "neutral",
+        "displayName": "Papel",
+        "canonical": "oklch(0.982 0.006 209.46)",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#222525",
+          "#3c4141",
+          "#5a5f5f",
+          "#7c8182",
+          "#a0a6a7",
+          "#c7cbcc",
+          "#ecefef"
+        ]
+      },
+      "tinta": {
+        "role": "neutral",
+        "displayName": "Tinta",
+        "canonical": "oklch(0.2 0.03 209.46)",
+        "tonalRamp": [
+          "#040d0f",
+          "#17272a",
+          "#2d4448",
+          "#4a6367",
+          "#6c858a",
+          "#90aaaf",
+          "#bbcfd2",
+          "#e4f1f4"
+        ]
+      },
+      "meia": {
+        "role": "neutral",
+        "displayName": "Meia tinta",
+        "canonical": "oklch(0.43 0.05 209.46)",
+        "tonalRamp": [
+          "#000e11",
+          "#09292e",
+          "#1a474e",
+          "#3a666d",
+          "#5c8991",
+          "#80aeb6",
+          "#afd2d8",
+          "#dcf4f8"
+        ]
+      },
+      "marca": {
+        "role": "tertiary",
+        "displayName": "Amarelo de marcar",
+        "canonical": "#FFC83D",
+        "tonalRamp": [
+          "#1a0500",
+          "#3e1900",
+          "#663000",
+          "#885000",
+          "#ad7400",
+          "#d49900",
+          "#f0c36b",
+          "#ffeab2"
+        ]
+      },
+      "branco": {
+        "role": "neutral",
+        "displayName": "Branco",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#404040",
+          "#5d5d5d",
+          "#808080",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "numeral": {
+        "displayName": "Numeral",
+        "purpose": "Número do critério no cartão."
+      },
+      "numeral-canhoto": {
+        "displayName": "Numeral do canhoto",
+        "purpose": "Critério em cena ou total."
+      },
+      "display": {
+        "displayName": "Display",
+        "purpose": "Título da abertura."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Nome do critério no cartão."
+      },
+      "body-destaque": {
+        "displayName": "Body destaque",
+        "purpose": "Motivo do critério."
+      },
+      "legenda": {
+        "displayName": "Legenda",
+        "purpose": "Frase em cena."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Antes, Agora e Objetivo."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Rótulos dos campos."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Canhoto, casas e tira; menor texto do quadro."
+      }
+    },
+    "shadows": [
+      {
+        "name": "contorno",
+        "value": "0 0 0 5px #FFC83D, 0 0 0 7px rgba(20,24,28,.62), inset 0 0 0 1.5px rgba(20,24,28,.5)",
+        "purpose": "Alvo do clique e prova sobre o sistema gravado."
+      },
+      {
+        "name": "ponteiro",
+        "value": "drop-shadow(0 1.5px 1.5px rgba(0,0,0,.32))",
+        "purpose": "Mouse desenhado pelo vídeo."
+      }
+    ],
+    "motion": [
+      {
+        "name": "impressao",
+        "value": "12 quadros a 30 fps, 1 - 2^(-9t)",
+        "purpose": "Texto do cartão revelado de cima para baixo."
+      },
+      {
+        "name": "contorno",
+        "value": "3 quadros de opacidade na entrada e na saída",
+        "purpose": "Contorno de alvo e prova."
+      },
+      {
+        "name": "lista",
+        "value": "um item a cada 3 quadros, a partir do quadro 6",
+        "purpose": "Marcadores do encerramento."
+      },
+      {
+        "name": "ponteiro",
+        "value": "t^3(10-15t+6t^2), com curva de até 26px",
+        "purpose": "Trajeto do mouse."
+      },
+      {
+        "name": "onda",
+        "value": "8 quadros, raio de 9 a 44px",
+        "purpose": "Clique."
+      }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Canhoto",
+      "kind": "custom",
+      "refersTo": "canhoto",
+      "description": "Coluna fixa à direita que diz qual critério está sendo provado.",
+      "html": "<div class=\"ds-canhoto\"><p>Nome da feature</p><div><h4>Critério<b>3</b>de 5</h4></div><p>Gravado em<br>23/12/2026</p></div>",
+      "css": ".ds-canhoto{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;width:320px;height:620px;box-sizing:border-box;padding:40px 26px 38px 42px;display:flex;flex-direction:column;justify-content:space-between;background:radial-gradient(circle at 0px 15px,#f5fafb 8px,transparent 8.8px) 0 0/16px 30px repeat-y,#003943;color:#fff;font-size:26px;line-height:1.24}.ds-canhoto p{margin:0;color:#abdfe8}.ds-canhoto h4{margin:0;font-size:28px;font-weight:600;color:#abdfe8}.ds-canhoto b{display:block;font-size:168px;line-height:.86;font-weight:760;letter-spacing:-.04em;color:#fff;margin:10px 0 12px -7px}"
+    },
+    {
+      "name": "Casas de critério",
+      "kind": "chip",
+      "refersTo": "casa",
+      "description": "Progresso: feita, em cena e a fazer.",
+      "html": "<ol class=\"ds-casas\"><li class=\"ds-feita\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.5 12.8 9.8 18 19.6 7\"/></svg></li><li class=\"ds-agora\">2</li><li>3</li></ol>",
+      "css": ".ds-casas{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;list-style:none;margin:0;padding:12px;display:flex;gap:9px;background:#003943}.ds-casas li{width:43px;height:43px;border-radius:7px;display:grid;place-items:center;font-size:26px;font-weight:650;color:#abdfe8;box-shadow:inset 0 0 0 2px #4393a0}.ds-casas .ds-feita{background:#abdfe8;color:#003943;box-shadow:none}.ds-casas .ds-feita svg{width:58%}.ds-casas .ds-agora{background:#fff;color:#003943;box-shadow:none}"
+    },
+    {
+      "name": "Cartão de critério",
+      "kind": "card",
+      "refersTo": "faixa",
+      "description": "Faixa com numeral amarelo e nome, motivo sobre o papel. Reduzido para o painel.",
+      "html": "<div class=\"ds-cartao\"><div><b>3</b><h4>Nome do critério</h4></div><p>O que vai ser validado e por qual regra.</p></div>",
+      "css": ".ds-cartao{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;background:#f5fafb;color:#031a1d}.ds-cartao>div{display:flex;align-items:flex-end;gap:24px;padding:40px 32px 24px;background:#003943;color:#fff}.ds-cartao b{font-size:160px;line-height:.74;font-weight:780;letter-spacing:-.04em;color:#FFC83D}.ds-cartao h4{margin:0;font-size:40px;line-height:1.03;font-weight:740;letter-spacing:-.03em}.ds-cartao p{margin:0;padding:24px 32px 32px;font-size:26px;line-height:1.34;font-weight:480}"
+    },
+    {
+      "name": "Legenda e tira",
+      "kind": "custom",
+      "refersTo": "legenda",
+      "description": "Frase em cena e, abaixo, endereço, avisos e passo.",
+      "html": "<div class=\"ds-legenda\"><p>A frase em cena.</p><div><span>localhost/tabelas</span><em>Tecla Enter</em><span>Passo 2 de 5</span></div></div>",
+      "css": ".ds-legenda{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;background:#001f25;color:#fff}.ds-legenda p{margin:0;padding:40px 64px;font-size:42px;line-height:1.2;font-weight:560}.ds-legenda div{display:flex;align-items:center;gap:28px;height:50px;padding:0 56px 0 64px;background:#003943;color:#abdfe8;font-size:26px;font-weight:600;white-space:nowrap}.ds-legenda div span:first-child{flex:1;min-width:0;overflow:hidden;color:#fff;font-weight:560}.ds-legenda em{font-style:normal;padding:0 14px;border-radius:7px;background:#abdfe8;color:#003943;font-weight:650}"
+    },
+    {
+      "name": "Contorno de prova",
+      "kind": "custom",
+      "refersTo": "contorno",
+      "description": "Anel amarelo com fio escuro, miolo transparente.",
+      "html": "<div class=\"ds-prova\">21 · Vale Sul Saúde</div>",
+      "css": ".ds-prova{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;margin:12px;padding:20px;font-size:22px;border-radius:10px;box-shadow:0 0 0 5px #FFC83D,0 0 0 7px rgba(20,24,28,.62),inset 0 0 0 1.5px rgba(20,24,28,.5)}"
+    },
+    {
+      "name": "Item da lista final",
+      "kind": "custom",
+      "refersTo": "marcador-lista",
+      "description": "Critério comprovado no encerramento.",
+      "html": "<div class=\"ds-item\"><i><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.5 12.8 9.8 18 19.6 7\"/></svg></i><b>1</b><span>Nome do critério</span></div>",
+      "css": ".ds-item{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;display:grid;grid-template-columns:1.36em auto 1fr;gap:.5em;font-size:34px;line-height:1.24;font-weight:560;color:#031a1d;background:#f5fafb;padding:16px}.ds-item i{height:1.36em;border-radius:.2em;display:grid;place-items:center;background:#003943;color:#fff}.ds-item svg{width:58%}.ds-item b{font-weight:760}"
+    },
+    {
+      "name": "Índice da galeria",
+      "kind": "nav",
+      "description": "Âncoras dos critérios no topo da galeria.",
+      "html": "<ol class=\"ds-indice\"><li><a href=\"#c1\">1. Nome do critério</a></li><li><a href=\"#c2\">2. Outro critério</a></li></ol>",
+      "css": ".ds-indice{font-family:'Hanken Grotesk Variable',sans-serif;font-variant-numeric:tabular-nums;list-style:none;margin:0;padding:24px;display:grid;gap:4px;background:#003943;font-size:18px}.ds-indice a{color:#fff;display:inline-block;padding:6px 0;text-underline-offset:4px;text-decoration-color:#abdfe8}.ds-indice a:focus-visible{outline:3px solid #FFC83D;outline-offset:3px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "O cartão de embarque",
+    "overview": "O quadro de 1920x1080 é um cartão de embarque. O corpo, com 1600 px de largura, mostra o que a voz lê ou o sistema gravado. O canhoto, com 320 px à direita, fica o vídeo inteiro e diz qual critério está sendo provado. Entre os dois há um picote de furos, e no encerramento o canhoto sai destacado.\n\nO sistema gravado é o protagonista e pode ter qualquer aparência. Por isso o quadro usa um só matiz, tirado da cor da empresa (petróleo na falta dela), papel quase sem cor e um único amarelo. Quem assiste costuma ver o vídeo pela metade do tamanho: a letra é grande, o peso é firme e nada depende de detalhe fino.\n\nA galeria de provas (`prints/index.html`) usa as mesmas cores, a mesma fonte e o mesmo picote, agora na horizontal, numa página que rola.",
+    "keyCharacteristics": [
+      "Corpo e canhoto separados por picote.",
+      "Um matiz da marca, com claridade fixa em cada papel de cor.",
+      "Numeral gigante e casas numeradas que viram marcas.",
+      "Superfícies planas, cortes secos, nenhum zoom.",
+      "Nada de texto escondido: o que não cabe encolhe até um piso."
+    ],
+    "rules": [
+      {
+        "name": "A regra do matiz emprestado",
+        "body": "A marca de quem gera o vídeo entra só como matiz. Claridade e teto de croma são do quadro.",
+        "section": "colors"
+      },
+      {
+        "name": "A regra do amarelo único",
+        "body": "O amarelo aponta: qual critério é, onde clicar, o que prova. Ele não vira fundo, texto corrido nem enfeite.",
+        "section": "colors"
+      },
+      {
+        "name": "A regra da meia tela",
+        "body": "Nenhum texto do quadro tem menos de 26px. Há duas exceções, que descem a 24px: a lista do encerramento, quando há muitos critérios, e o texto do canhoto com uma palavra comprida demais para a coluna, porque uma palavra nunca é partida. As janelas do navegador redesenhadas seguem os tamanhos do próprio navegador, ampliados em 1,25.",
+        "section": "typography"
+      },
+      {
+        "name": "A regra de nada cortado",
+        "body": "Texto do roteiro que não cabe encolhe até o piso. O endereço da tira não encolhe: perde o miolo. Se o canhoto ainda assim não couber, sai o título da feature, que a abertura já mostrou. Se nem assim couber, a geração para com erro.",
+        "section": "typography"
+      },
+      {
+        "name": "A regra da evidência intocada",
+        "body": "Sobre o sistema gravado entram só o ponteiro, o contorno e a janela do navegador redesenhada. Ele nunca é tingido, ampliado nem tapado por outra coisa, e a tira avisa quando há uma reprodução em cena.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** calcular toda cor do quadro a partir de `--cor`, com a claridade e o teto de croma da tabela.",
+      "**Do** manter canhoto, casas e nome no mesmo lugar entre um corte e outro.",
+      "**Do** dar a todo texto variável um piso de tamanho e deixá-lo encolher em vez de cortar.",
+      "**Do** avisar na tira sempre que uma janela do navegador for redesenhada.",
+      "**Do** separar com picote o que é do sistema ou da voz do que é o canhoto."
+    ],
+    "donts": [
+      "**Don't** usar texto abaixo de 26px no quadro, salvo os 24px da lista do encerramento e do canhoto com palavra comprida.",
+      "**Don't** usar o amarelo `#FFC83D` fora do numeral gigante, do contorno de alvo e prova, da onda do clique e do foco da galeria.",
+      "**Don't** tingir, ampliar ou cobrir o sistema gravado. O destaque é só contorno.",
+      "**Don't** aplicar zoom nem transição entre capítulos: os cortes são secos.",
+      "**Don't** inventar marca quando o roteiro não traz nome nem cor.",
+      "**Don't** depender de fonte instalada ou de internet na hora de montar."
+    ]
+  }
+}

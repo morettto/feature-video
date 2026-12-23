@@ -1,26 +1,19 @@
 #!/usr/bin/env node
 /**
- * fv.mjs - gerenciador da skill /feature-video (sem dependencias; Node 18+).
- * Funciona em Windows, Linux e macOS.
+ * fv.mjs - o comando da skill /feature-video (sem dependências; Node 20+). Windows, Linux e macOS.
  *
- *   node fv.mjs doctor [--json]          verifica tudo e diz o proximo passo
- *                                        (STATUS: READY | NEEDS_SETUP | NEEDS_SYSTEM)
- *   node fv.mjs setup                    1a execucao / reparo / atualizacao: cria o estudio
- *                                        .feature-video-studio/ no projeto e instala tudo que falta
- *   node fv.mjs install-system <python|chromium-deps>
- *                                        instala um pre-requisito do SISTEMA (peca permissao ao usuario antes)
- *   node fv.mjs go                       FAZ TUDO: prepara o que faltar e gera o video (run all)
- *   node fv.mjs run all                  video inteiro: narracao + gravacao em paralelo, depois prints + (sync -> render)
- *   node fv.mjs run <tts|record|prints|sync|render|typecheck|test|smoke|clean> [-- args]
- *   node fv.mjs voice [setup|record|clone|use|status|test|remove]
- *                                        voz dos videos; a do usuario e clonada 100% local (OmniVoice, conferida)
- *   node fv.mjs demo <pasta>             cria um projeto de exemplo (git + feature) para testar a skill
- *   node fv.mjs info                     caminhos e estado (JSON)
+ *   node fv.mjs go                 prepara o que faltar e, com o roteiro escrito, gera o vídeo
+ *   node fv.mjs run all            o vídeo inteiro: roteiro conferido, voz e gravação juntas, montagem, provas
+ *   node fv.mjs run check          só confere o roteiro (segundos)
+ *   node fv.mjs run look <endereço> ["o que clicar" ...]    anda pelo app e lista o que existe em cada tela
+ *   node fv.mjs run login          abre o navegador para a pessoa entrar no sistema (SSO, segundo fator) e guarda a sessão
+ *   node fv.mjs run <tts|record|sync|render|evidence|clean>    uma etapa só (record sempre regrava)
+ *   node fv.mjs voice [...]        voz dos vídeos: escolher, gravar a própria, trocar
+ *   node fv.mjs doctor | setup | info | install-system <python|chromium-deps> | demo <pasta>
  *
- * Opcoes: --project <pasta> (padrao: raiz git do diretorio atual), --json
- *
- * Variaveis uteis: FV_CHROMIUM_EXECUTABLE, FV_BROWSER_CHANNEL, FV_FFMPEG, FV_SKIP_BROWSER_DOWNLOAD=1,
- * PLAYWRIGHT_BROWSERS_PATH.
+ * Opções: --project <pasta> (padrão: raiz git do diretório atual), --json
+ * Variáveis: FV_BROWSER_CHANNEL (msedge ou chrome, em vez do Chromium baixado), FV_CHROMIUM_EXECUTABLE, FV_FFMPEG,
+ * FV_WORKERS (processos pesados ao mesmo tempo), FV_STEP_LIMIT_MIN.
  */
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -49,7 +42,7 @@ function installPyFix() {
     const cur = (process.env.PYTHONPATH || "").split(path.delimiter).filter(Boolean);
     if (!cur.includes(dir)) process.env.PYTHONPATH = [dir, ...cur].join(path.delimiter);
   } catch {
-    /* sem o atalho o Python so fica mais lento nesses PCs */
+    /* sem o atalho o Python só fica mais lento nesses PCs */
   }
 }
 installPyFix();
@@ -57,13 +50,10 @@ const withPyPath = (p) => [p, process.env.PYTHONPATH].filter(Boolean).join(path.
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATE_FILE = ".fv-state.json";
 const STUDIO_DIRNAME = ".feature-video-studio";
-const GITIGNORE_LINES = [".feature-video-studio/tmp/", ".feature-video-studio/out/"];
-const MIN_NODE = 18;
-/** Arquivos internos da skill: sempre atualizados (nunca viram ".fv-new"). */
-const MANAGED_FILE = /^scripts\//;
+const MIN_NODE = 20;
 const SKIP_COPY = new Set(["node_modules", ".venv", ".pydeps", "tmp", "out", "__pycache__"]);
 /* ------------------------------------------------------------------ */
-/* utilitarios                                                         */
+/* utilitários                                                         */
 /* ------------------------------------------------------------------ */
 
 const out = (msg = "") => process.stdout.write(`${msg}\n`);
@@ -87,7 +77,16 @@ const exists = (p) => {
 const firstLine = (s) => String(s ?? "").trim().split(/\r?\n/)[0] ?? "";
 const quote = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : IS_WIN ? `"${a.replace(/"/g, '\\"')}"` : `'${a.replace(/'/g, "'\\''")}'`);
 
-/** Versao assincrona com limite de tempo: nunca trava o servidor do seletor de voz. */
+function killTree(child) {
+  try {
+    if (IS_WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });
+    else child.kill("SIGTERM");
+  } catch {
+    /* já terminou */
+  }
+}
+
+/** Versão assíncrona com limite de tempo: nunca trava o servidor do seletor de voz. */
 function shAsync(cmd, args, opts = {}) {
   const { timeout = 120_000, input, ...rest } = opts;
   return new Promise((resolve) => {
@@ -103,12 +102,7 @@ function shAsync(cmd, args, opts = {}) {
       resolve({ status, stdout, stderr: stderr + extra });
     };
     const timer = setTimeout(() => {
-      try {
-        if (IS_WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
-        else child.kill("SIGKILL");
-      } catch {
-        /* ja terminou */
-      }
+      killTree(child);
       finish(124, `\n(tempo esgotado depois de ${Math.round(timeout / 1000)}s)`);
     }, timeout);
     child.stdout.on("data", (d) => (stdout += d));
@@ -122,7 +116,7 @@ function sh(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, ...opts });
 }
 
-/** Executa mostrando a saida ao vivo. Comandos .cmd (npm/npx) exigem shell no Windows. */
+/** Executa mostrando a saída ao vivo. Comandos .cmd (npm/npx) exigem shell no Windows. */
 function live(cmd, args, opts = {}) {
   const useShell = opts.shell ?? false;
   const r = useShell
@@ -132,20 +126,20 @@ function live(cmd, args, opts = {}) {
   return r.status ?? 1;
 }
 
-/** Igual a live(), sem bloquear: permite narrar e gravar ao mesmo tempo. */
+/** Igual a live(), sem bloquear: permite falar e gravar ao mesmo tempo. `signal` interrompe com os processos filhos. */
 function liveAsync(cmd, args, opts = {}) {
+  const { limitMin, signal, ...rest } = opts;
   return new Promise((resolve) => {
-    const useShell = opts.shell ?? false;
-    const child = useShell
-      ? spawn([cmd, ...args.map(quote)].join(" "), { stdio: "inherit", windowsHide: true, ...opts, shell: true })
-      : spawn(cmd, args, { stdio: "inherit", windowsHide: true, ...opts });
+    const child = rest.shell
+      ? spawn([cmd, ...args.map(quote)].join(" "), { stdio: "inherit", windowsHide: true, ...rest })
+      : spawn(cmd, args, { stdio: "inherit", windowsHide: true, ...rest });
+    signal?.addEventListener("abort", () => killTree(child), { once: true });
     const timer =
-      opts.limitMin &&
+      limitMin &&
       setTimeout(() => {
-        out(`\n[erro] passou de ${opts.limitMin} min e foi interrompido: isso nao e normal, algo travou. Leia a ultima mensagem acima e corrija a causa; nao troque de ferramenta. (FV_STEP_LIMIT_MIN muda o limite)`);
-        if (IS_WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
-        else child.kill("SIGTERM"); // o tsx repassa ao processo da etapa
-      }, opts.limitMin * 60_000);
+        out(`\n[erro] passou de ${limitMin} min e foi interrompido: isso não é normal, algo travou. Leia a última mensagem acima e corrija a causa; não troque de ferramenta. (FV_STEP_LIMIT_MIN muda o limite)`);
+        killTree(child);
+      }, limitMin * 60_000);
     child.on("error", (e) => {
       clearTimeout(timer);
       out(`   ! falhou ao iniciar ${cmd}: ${e.message}`);
@@ -189,7 +183,7 @@ function parseArgs(argv) {
 }
 
 /* ------------------------------------------------------------------ */
-/* contexto: skill x copia dentro do estudio                           */
+/* contexto: skill x cópia dentro do estúdio                           */
 /* ------------------------------------------------------------------ */
 
 function resolveProjectRoot(explicit) {
@@ -223,7 +217,7 @@ const templateVersion = (ctx) => (ctx.templateDir ? readJson(path.join(ctx.templ
 const studioVersion = (ctx) => readJson(path.join(ctx.studioDir, "package.json"))?.version ?? null;
 
 /* ------------------------------------------------------------------ */
-/* deteccoes                                                           */
+/* detecções                                                           */
 /* ------------------------------------------------------------------ */
 
 function nodeMajor() {
@@ -243,7 +237,7 @@ function windowsPythonCandidates() {
   return found.sort((a, b) => b[0].localeCompare(a[0], undefined, { numeric: true }));
 }
 
-/** Python 3.9+ do sistema (py -3, python3, python, instalacoes do winget ainda fora do PATH). */
+/** Python 3.9+ do sistema (py -3, python3, python, instalações do winget ainda fora do PATH). */
 function findSystemPython() {
   const candidates = IS_WIN
     ? [["py", ["-3"]], ["python", []], ["python3", []], ...windowsPythonCandidates()]
@@ -281,46 +275,59 @@ function edgeTtsVersion(runner) {
   return r.status === 0 ? firstLine(r.stdout) : null;
 }
 
-/** Pastas de pacotes do Python do estudio (.venv ou .pydeps). */
+/** Pastas de pacotes do Python do estúdio (.venv ou .pydeps). */
 function sitePackages(studioDir) {
   const lib = path.join(studioDir, ".venv", "lib");
   const posix = !IS_WIN && exists(lib) ? fs.readdirSync(lib).map((n) => path.join(lib, n, "site-packages")) : [];
   return [path.join(studioDir, ".venv", "Lib", "site-packages"), ...posix, path.join(studioDir, ".pydeps")];
 }
 
-/** Faz uma montagem minima com os mesmos filtros e codec do render: existir nao basta, ha FFmpeg sem x264. */
-const mediaTested = new Set(); // so os aprovados: o setup pode consertar o que falhou
+/** Faz uma montagem mínima com os mesmos recursos do vídeo: existir não basta, há FFmpeg sem x264 ou antigo demais. */
+const mediaTested = new Set(); // só os aprovados: o setup pode consertar o que falhou
 function mediaWorks(ffmpeg) {
   if (mediaTested.has(ffmpeg)) return true;
-  const graph = "[0:v]format=yuv420p,loop=-1:1:0,settb=1/30,setpts=N,crop=32:32:0:0,split[a][b];[a]fps=30,tpad=stop=-1:stop_mode=clone[c];[c][b]xstack=inputs=2:layout=0_0|32_0[d];[1:v]format=yuva420p[e];[d][e]overlay=0:0,drawbox=w=2:h=2:t=fill[v]";
-  const args = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30:d=0.1", "-f", "lavfi", "-i", "color=s=16x16:r=30:d=0.1", "-filter_complex", graph, "-map", "[v]", "-frames:v", "3", "-c:v", "libx264", "-bsf:v", "setts=duration=1/(30*TB)", "-f", "null", "-"];
-  if (sh(ffmpeg, args, { timeout: 30_000 }).status !== 0) return false;
-  mediaTested.add(ffmpeg);
-  return true;
+  const graph = path.join(os.tmpdir(), `fv-teste-${process.pid}.txt`);
+  fs.writeFileSync(
+    graph,
+    "[0:v]scale=64:64:in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p,fps=30,tpad=stop=-1:stop_mode=clone[a];" +
+      "[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,loop=-1:1:0,settb=1/30,setpts=N,crop=16:16:'8*mod(n,2)':0[m];" +
+      "[a][m]overlay=enable='between(n,0,1)':x='2*floor(n)':y=0,split=3[b][c][d];[b][c]xstack=inputs=2:layout=0_0|64_0[e];[d]scale=128:32[f];[e][f]vstack[v]",
+  );
+  const args = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30:d=0.1", "-f", "lavfi", "-i", "color=s=32x32:r=30:d=0.1", "-f", "lavfi", "-i", "anullsrc=d=0.1", "-/filter_complex", graph, "-map", "[v]", "-map", "2:a", "-frames:v", "3", "-c:v", "libx264", "-bf", "0", "-bsf:v", "setts=duration=1/(30*TB)", "-c:a", "aac", "-f", "null", "-"];
+  const ok = sh(ffmpeg, args, { timeout: 30_000 }).status === 0;
+  fs.rmSync(graph, { force: true });
+  if (ok) mediaTested.add(ffmpeg);
+  return ok;
 }
 
 /**
- * O FFmpeg do video: FV_FFMPEG, o completo que o setup instala no estudio (imageio-ffmpeg) ou o do sistema, o
- * primeiro que de fato monta um video. Sem nenhum, nada roda: nao existe motor alternativo (era o que levava horas).
+ * O FFmpeg do vídeo: FV_FFMPEG, o completo que o setup instala no estúdio (imageio-ffmpeg) ou o do sistema, o
+ * primeiro que de fato monta um vídeo. Sem nenhum, nada roda: não existe motor alternativo (era o que levava horas).
  */
 function resolveMedia(studioDir) {
   const found = process.env.FV_FFMPEG ? [{ ffmpeg: process.env.FV_FFMPEG, source: "FV_FFMPEG" }] : [];
   for (const site of sitePackages(studioDir)) {
     const dir = path.join(site, "imageio_ffmpeg", "binaries");
     const name = exists(dir) && fs.readdirSync(dir).find((n) => n.startsWith("ffmpeg-"));
-    if (name) found.push({ ffmpeg: path.join(dir, name), source: "do estudio" });
+    if (name) found.push({ ffmpeg: path.join(dir, name), source: "do estúdio" });
   }
   found.push({ ffmpeg: "ffmpeg", source: "do sistema" });
   return found.find((m) => mediaWorks(m.ffmpeg)) ?? null;
 }
 
-function chromiumLaunchTest(ctx) {
+/** Navegador que o setup escolheu porque o download do Chromium está bloqueado (rede de empresa). */
+const browserEnv = (ctx) => {
+  const channel = process.env.FV_BROWSER_CHANNEL || (process.env.FV_CHROMIUM_EXECUTABLE ? "" : loadState(ctx).browserChannel);
+  return channel ? { FV_BROWSER_CHANNEL: channel } : {};
+};
+
+function chromiumLaunchTest(ctx, env = {}) {
   const script =
     "const { chromium } = require('playwright');" +
-    "chromium.launch({ headless: true, executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined, channel: process.env.FV_BROWSER_CHANNEL || undefined })" +
+    "chromium.launch({ headless: true, executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined, channel: process.env.FV_CHROMIUM_EXECUTABLE ? undefined : process.env.FV_BROWSER_CHANNEL || 'chromium' })" +
     ".then(async (b) => { const v = b.version(); try { const c = await b.newContext(); await (await c.newPage()).close(); await c.close(); } finally { await b.close(); } console.log(v); })" +
     ".catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });";
-  const r = sh(process.execPath, ["-e", script], { cwd: ctx.studioDir, timeout: 90_000 });
+  const r = sh(process.execPath, ["-e", script], { cwd: ctx.studioDir, timeout: 90_000, env: { ...process.env, ...browserEnv(ctx), ...env } });
   const err = `${r.stderr ?? ""}`;
   const missingLibs = /missing (dependencies|libraries)|shared libraries|install-deps|Host system is missing/i.test(err);
   const error = firstLine(err);
@@ -342,53 +349,47 @@ function collectChecks(ctx, { quick = false } = {}) {
 
   add("node", nm >= MIN_NODE, "Node.js", process.version, nm >= MIN_NODE ? "ok" : "system", "instale o Node.js 20+ (https://nodejs.org)");
   if (!exists(ctx.studioDir) || !sVer) {
-    add("studio", false, "Estudio do projeto", `primeira execucao: ${ctx.studioDir} ainda nao existe`);
+    add("studio", false, "Estúdio do projeto", `primeira execução: ${ctx.studioDir} ainda não existe`);
   } else if (tVer && sVer !== tVer) {
-    add("studio", false, "Estudio do projeto", `v${sVer} instalada, skill traz v${tVer} (atualizar)`);
-  } else if (changedScripts(ctx).length) {
-    add("studio", false, "Estudio do projeto", `scripts diferentes dos da skill: ${changedScripts(ctx).join(", ")} (restaurar)`);
+    add("studio", false, "Estúdio do projeto", `v${sVer} instalada, skill traz v${tVer} (atualizar)`);
+  } else if (changedFiles(ctx).length) {
+    add("studio", false, "Estúdio do projeto", `arquivos diferentes dos da skill: ${changedFiles(ctx).slice(0, 6).join(", ")} (restaurar)`);
   } else {
-    add("studio", true, "Estudio do projeto", `v${sVer}`);
+    add("studio", true, "Estúdio do projeto", `v${sVer}`);
   }
   const hasModules = hasNodeModules(ctx);
-  add("npm", hasModules, "Dependencias npm", hasModules ? "instaladas" : "faltando");
+  add("npm", hasModules, "Dependências npm", hasModules ? "instaladas" : "faltando");
   const sysPy = findSystemPython();
   const runner = pythonRunner(ctx.studioDir);
   const edge = edgeTtsVersion(runner);
   if (edge) {
     add("python", true, "Python + edge-tts", `edge-tts ${edge} (${runner.mode})`);
   } else if (!sysPy) {
-    add("python", false, "Python 3.9+", "nao encontrado", "system", "node <FV> install-system python");
+    add("python", false, "Python 3.9+", "não encontrado", "system", "node <FV> install-system python");
   } else {
-    add("python", false, "Python + edge-tts", `Python ${sysPy.version} ok, edge-tts ainda nao instalado`);
+    add("python", false, "Python + edge-tts", `Python ${sysPy.version} ok, edge-tts ainda não instalado`);
   }
   const media = resolveMedia(ctx.studioDir);
-  // com o Python pronto e sem FFmpeg, este sistema nao tem o binario pronto do pacote: so instalando no sistema
+  // com o Python pronto e sem FFmpeg, este sistema não tem o binário pronto do pacote: só instalando no sistema
   add("ffmpeg", !!media, "FFmpeg", media ? `${media.source}, montagem testada` : "faltando ou incompleto (sem x264 ou filtros)", media ? "ok" : edge && loadState(ctx).ffmpegTried ? "system" : "setup", "instale o FFmpeg do sistema (ex.: apk add ffmpeg, pkg install ffmpeg)");
   if (hasModules && !quick) {
     const t = chromiumLaunchTest(ctx);
     if (t.ok) add("chromium", true, "Chromium (Playwright)", t.version);
     else if (t.missingLibs && process.platform === "linux") add("chromium", false, "Chromium (Playwright)", "faltam bibliotecas do Linux", "system", "node <FV> install-system chromium-deps");
-    else add("chromium", false, "Chromium (Playwright)", t.error || "nao instalado");
+    else add("chromium", false, "Chromium (Playwright)", t.error || "não instalado");
   } else if (!hasModules) {
-    add("chromium", false, "Chromium (Playwright)", "depois das dependencias npm");
+    add("chromium", false, "Chromium (Playwright)", "depois das dependências npm");
   }
   const vq = voiceQuick();
   const cur = currentVoice();
   add(
     "voice",
     voiceChosen() && (cur.kind !== "clone" || vq.ready),
-    "Voz da narracao",
-    !voiceChosen() ? "ainda nao escolhida (pergunte ao usuario)" : cur.kind === "clone" && !vq.ready ? `${voiceLabel(cur)} (motor da voz nao pronto)` : voiceLabel(cur),
+    "Voz da narração",
+    !voiceChosen() ? "ainda não escolhida (pergunte ao usuário)" : cur.kind === "clone" && !vq.ready ? `${voiceLabel(cur)} (motor da voz não pronto)` : voiceLabel(cur),
     "optional",
-    "node <FV> voice   (escolher, gravar a propria voz ou terminar a preparacao)",
+    "node <FV> voice   (escolher, gravar a própria voz ou terminar a preparação)",
   );
-  const gi = path.join(ctx.projectRoot, ".gitignore");
-  if (exists(gi)) {
-    const lines = fs.readFileSync(gi, "utf8").split(/\r?\n/);
-    const okGi = GITIGNORE_LINES.every((l) => lines.includes(l));
-    add("gitignore", okGi, ".gitignore do projeto", okGi ? "ok" : "faltam as linhas do estudio", okGi ? "ok" : "setup");
-  }
   return checks;
 }
 
@@ -398,18 +399,19 @@ function summarize(checks) {
   return "READY";
 }
 
+/** O fv.mjs como o agente deve chamá-lo: um caminho só em todas as mensagens, com barra normal (vale em qualquer terminal). */
 function fvRef(ctx) {
   const abs = path.join(ctx.skillDir ?? path.resolve(HERE, ".."), "scripts", "fv.mjs");
   const rel = path.relative(process.cwd(), abs);
-  return rel && !rel.startsWith("..") ? rel : quote(abs);
+  return quote((rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : abs).replaceAll("\\", "/"));
 }
 
 function printDoctor(ctx, checks, status) {
   const fv = fvRef(ctx);
   out("");
-  out("/feature-video :: diagnostico");
+  out("/feature-video :: diagnóstico");
   out(`  projeto : ${ctx.projectRoot}`);
-  out(`  estudio : ${ctx.studioDir}`);
+  out(`  estúdio : ${ctx.studioDir}`);
   out("");
   for (const c of checks) {
     const tag = c.ok ? "ok" : c.level === "optional" ? "--" : "!!";
@@ -421,12 +423,12 @@ function printDoctor(ctx, checks, status) {
   const next =
     status === "READY"
       ? checks.find((c) => c.key === "voice" && !c.ok)
-        ? "perguntar ao usuario qual voz usar (ver SKILL.md, Passo 1)"
+        ? "perguntar ao usuário qual voz usar (ver SKILL.md, Passo 1)"
         : "tudo pronto: siga o protocolo da skill"
       : status === "NEEDS_SYSTEM"
         ? sys[0] === "ffmpeg"
-          ? "pedir permissao ao usuario e instalar o FFmpeg do sistema"
-          : `pedir permissao ao usuario e rodar: node ${fv} install-system ${sys.includes("python") ? "python" : "chromium-deps"}`
+          ? "pedir permissão ao usuário e instalar o FFmpeg do sistema"
+          : `pedir permissão ao usuário e rodar: node ${fv} install-system ${sys.includes("python") ? "python" : "chromium-deps"}`
         : `node ${fv} setup`;
   out(`STATUS: ${status}`);
   out(`NEXT: ${next}`);
@@ -455,83 +457,58 @@ function listTemplateFiles(dir, base = dir) {
   return files;
 }
 
-/** Copia/atualiza o template sem destruir personalizacoes: arquivo editado pelo usuario ganha um <arquivo>.fv-new. */
-/** Scripts do estudio diferentes dos da skill (versao antiga ou editados): trocariam o motor do video sem aviso. */
-function changedScripts(ctx) {
-  if (!ctx.templateDir) return [];
-  const files = listTemplateFiles(ctx.templateDir).map((rel) => [rel, path.join(ctx.templateDir, rel)]);
-  files.push([path.join("scripts", "fv.mjs"), path.join(ctx.skillDir, "scripts", "fv.mjs")]);
-  const same = (a, b) => exists(a) && sha(fs.readFileSync(a)) === sha(fs.readFileSync(b));
-  return files.filter(([rel, src]) => MANAGED_FILE.test(rel.split(path.sep).join("/")) && !same(path.join(ctx.studioDir, rel), src)).map(([rel]) => rel);
+/** Todos os arquivos que a skill põe no estúdio. */
+function templateEntries(ctx) {
+  const entries = listTemplateFiles(ctx.templateDir).map((rel) => ({ src: path.join(ctx.templateDir, rel), rel: rel === "gitignore.template" ? ".gitignore" : rel }));
+  for (const n of ["fv.mjs", "demo_project.mjs"]) entries.push({ src: path.join(ctx.skillDir, "scripts", n), rel: path.join("scripts", n) });
+  return entries;
 }
 
+/** Arquivos do estúdio diferentes dos da skill (versão antiga ou editados): trocariam o motor do vídeo sem aviso. */
+function changedFiles(ctx) {
+  if (!ctx.templateDir) return [];
+  const same = (a, b) => exists(a) && sha(fs.readFileSync(a)) === sha(fs.readFileSync(b));
+  return templateEntries(ctx).filter(({ src, rel }) => !same(path.join(ctx.studioDir, rel), src)).map(({ rel }) => rel);
+}
+
+/** Deixa o estúdio igual ao da skill. Arquivo que alguém editou é guardado ao lado, como <arquivo>.fv-old. */
 function syncTemplate(ctx) {
-  const state = loadState(ctx);
-  const prev = state.files ?? {};
+  const prev = loadState(ctx).files ?? {};
   const next = {};
-  const conflicts = [];
+  const kept = [];
   let written = 0;
-  const entries = listTemplateFiles(ctx.templateDir).map((rel) => ({
-    src: path.join(ctx.templateDir, rel),
-    rel: rel === "gitignore.template" ? ".gitignore" : rel,
-  }));
-  entries.push({ src: path.join(ctx.skillDir, "scripts", "fv.mjs"), rel: path.join("scripts", "fv.mjs") });
-  entries.push({ src: path.join(ctx.skillDir, "scripts", "demo_project.mjs"), rel: path.join("scripts", "demo_project.mjs") });
-  for (const { src, rel } of entries) {
-    if (!exists(src)) continue;
+  const edited = (dest, key) => exists(dest) && prev[key] && sha(fs.readFileSync(dest)) !== prev[key];
+  for (const { src, rel } of templateEntries(ctx)) {
     const key = rel.split(path.sep).join("/");
-    const content = fs.readFileSync(src);
-    const hash = sha(content);
     const dest = path.join(ctx.studioDir, rel);
-    next[key] = hash;
-    if (exists(dest)) {
-      const current = sha(fs.readFileSync(dest));
-      if (current === hash) continue;
-      if (prev[key] && current !== prev[key] && !MANAGED_FILE.test(key)) {
-        fs.writeFileSync(`${dest}.fv-new`, content); // usuario editou: preserva e entrega a versao nova ao lado
-        conflicts.push(key);
-        next[key] = prev[key];
-        continue;
-      }
+    const content = fs.readFileSync(src);
+    next[key] = sha(content);
+    if (exists(dest) && sha(fs.readFileSync(dest)) === next[key]) continue;
+    if (edited(dest, key)) {
+      fs.copyFileSync(dest, `${dest}.fv-old`);
+      kept.push(`${key}.fv-old`);
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, content);
     written++;
   }
-  // arquivos de versoes antigas que nao existem mais: some o que a skill escreveu, guarda ao lado o que foi editado
   for (const key of Object.keys(prev).filter((k) => !(k in next))) {
-    const dest = path.join(ctx.studioDir, key);
+    const dest = path.join(ctx.studioDir, key); // arquivo de uma versão antiga que não existe mais
     if (!exists(dest)) continue;
-    if (key === "src/manifest.json" || MANAGED_FILE.test(key) || sha(fs.readFileSync(dest)) === prev[key]) fs.rmSync(dest);
-    else {
+    if (edited(dest, key)) {
       fs.renameSync(dest, `${dest}.fv-old`);
-      conflicts.push(`${key}.fv-old`);
-    }
+      kept.push(`${key}.fv-old`);
+    } else fs.rmSync(dest);
   }
-  for (const d of ["public/assets/clips", "public/assets/audio", "tmp/clips"]) fs.rmSync(path.join(ctx.studioDir, d), { recursive: true, force: true });
-  for (const d of ["src/components", "public/assets", "public"]) {
-    const dir = path.join(ctx.studioDir, d);
-    if (exists(dir) && !fs.readdirSync(dir).length) fs.rmdirSync(dir);
-  }
-  for (const d of ["tmp/raw", "tmp/audio", "out"]) fs.mkdirSync(path.join(ctx.studioDir, d), { recursive: true });
-  return { files: next, written, conflicts };
-}
-
-function ensureGitignore(ctx) {
-  const gi = path.join(ctx.projectRoot, ".gitignore");
-  if (!exists(gi)) return false;
-  const current = fs.readFileSync(gi, "utf8");
-  const missing = GITIGNORE_LINES.filter((l) => !current.split(/\r?\n/).includes(l));
-  if (!missing.length) return false;
-  fs.appendFileSync(gi, `${current.endsWith("\n") || current === "" ? "" : "\n"}\n# /feature-video\n${missing.join("\n")}\n`);
-  return true;
+  for (const d of ["tmp", "out"]) fs.mkdirSync(path.join(ctx.studioDir, d), { recursive: true });
+  return { files: next, written, kept };
 }
 
 async function npmInstall(ctx, state) {
   const lock = path.join(ctx.studioDir, "package-lock.json");
   const lockHash = exists(lock) ? sha(fs.readFileSync(lock)) : null;
   if (hasNodeModules(ctx) && state.lockHash && state.lockHash === lockHash) {
-    out("   dependencias npm ja instaladas");
+    out("   dependências npm já instaladas");
     return { ok: true, lockHash };
   }
   const args = [lockHash ? "ci" : "install", "--no-audit", "--no-fund", "--loglevel=error"];
@@ -544,7 +521,7 @@ const PY_PACKAGES = ["edge-tts", "imageio-ffmpeg"]; // voz gratuita + FFmpeg com
 async function ensurePython(ctx) {
   const studio = ctx.studioDir;
   const sys = findSystemPython();
-  if (!sys) return { ok: false, system: "python", detail: "Python 3.9+ nao encontrado" };
+  if (!sys) return { ok: false, system: "python", detail: "Python 3.9+ não encontrado" };
   const vpy = venvPython(studio);
   const venvDir = path.join(studio, ".venv");
   if (!exists(vpy)) {
@@ -552,13 +529,13 @@ async function ensurePython(ctx) {
     out(`   criando .venv com Python ${sys.version}`);
     const r = sh(sys.cmd, [...sys.args, "-m", "venv", venvDir]);
     if (r.status !== 0) {
-      out(`   ! venv indisponivel (${firstLine(r.stderr || r.stdout)}); tentando alternativa`);
+      out(`   ! venv indisponível (${firstLine(r.stderr || r.stdout)}); tentando alternativa`);
       if (exists(venvDir)) fs.rmSync(venvDir, { recursive: true, force: true });
     }
   }
   if (exists(vpy)) {
     const code = await liveAsync(vpy, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", ...PY_PACKAGES]);
-    // pacote instalado com o binario estragado (download cortado, antivirus): o pip acha que esta tudo certo
+    // pacote instalado com o binário estragado (download cortado, antivírus): o pip acha que está tudo certo
     if (code === 0 && !resolveMedia(studio)) await liveAsync(vpy, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--force-reinstall", "--no-deps", "imageio-ffmpeg"]);
     if (code === 0 && edgeTtsVersion({ cmd: vpy, args: [], env: {} })) return { ok: true, mode: "venv" };
   }
@@ -575,27 +552,31 @@ async function ensurePython(ctx) {
   return {
     ok: false,
     system: "python",
-    detail: process.platform === "linux" ? "faltam python3-venv/python3-pip no sistema" : "nao foi possivel criar o ambiente Python",
+    detail: process.platform === "linux" ? "faltam python3-venv/python3-pip no sistema" : "não foi possível criar o ambiente Python",
   };
 }
 
 function ensureChromium(ctx) {
-  if (process.env.FV_CHROMIUM_EXECUTABLE || process.env.FV_SKIP_BROWSER_DOWNLOAD === "1") {
-    out("   usando navegador definido por variavel de ambiente (download pulado)");
+  if (process.env.FV_CHROMIUM_EXECUTABLE || process.env.FV_BROWSER_CHANNEL || process.env.FV_SKIP_BROWSER_DOWNLOAD === "1") {
+    out("   usando o navegador definido por variável de ambiente (sem download)");
   } else {
+    saveState(ctx, { browserChannel: undefined });
     const cli = path.join(ctx.studioDir, "node_modules", "playwright", "cli.js");
-    const code = live(process.execPath, [cli, "install", "--only-shell", "chromium"], { cwd: ctx.studioDir });
-    if (code !== 0) out("   ! download do Chromium falhou (veja a mensagem acima)");
+    if (live(process.execPath, [cli, "install", "--no-shell", "chromium"], { cwd: ctx.studioDir }) !== 0) {
+      out("   ! o download do Chromium falhou: procurando o Edge ou o Chrome deste computador");
+      const channel = ["msedge", "chrome"].find((c) => chromiumLaunchTest(ctx, { FV_BROWSER_CHANNEL: c }).ok);
+      if (channel) saveState(ctx, { browserChannel: channel });
+    }
   }
   const t = chromiumLaunchTest(ctx);
-  if (t.ok) return { ok: true, detail: t.version };
+  if (t.ok) return { ok: true, detail: `${browserEnv(ctx).FV_BROWSER_CHANNEL ?? "Chromium"} ${t.version}` };
   if (t.missingLibs && process.platform === "linux") return { ok: false, system: "chromium-deps", detail: t.error };
   return { ok: false, detail: t.error };
 }
 
 async function setup(ctx, opts) {
   if (!ctx.templateDir || !exists(ctx.templateDir)) {
-    out("Template do estudio nao encontrado: rode o setup pelo fv.mjs da skill (pasta da skill/scripts/fv.mjs).");
+    out("Template do estúdio não encontrado: rode o setup pelo fv.mjs da skill (pasta da skill/scripts/fv.mjs).");
     return 1;
   }
   if (nodeMajor() < MIN_NODE) {
@@ -603,30 +584,29 @@ async function setup(ctx, opts) {
     return 3;
   }
   const firstRun = !exists(path.join(ctx.studioDir, "package.json"));
-  out(firstRun ? "\n/feature-video :: PRIMEIRA EXECUCAO neste projeto - preparando tudo (alguns minutos na 1a vez)" : "\n/feature-video :: verificando e atualizando o estudio");
+  out(firstRun ? "\n/feature-video :: PRIMEIRA EXECUÇÃO neste projeto - preparando tudo (alguns minutos na 1a vez)" : "\n/feature-video :: verificando e atualizando o estúdio");
   out(`  projeto: ${ctx.projectRoot}`);
   const step = (n, title) => out(`\n[${n}/3] ${title}`);
 
-  step(1, "Estudio .feature-video-studio/");
+  step(1, "Estúdio .feature-video-studio/");
   fs.mkdirSync(ctx.studioDir, { recursive: true });
   const synced = syncTemplate(ctx);
   saveState(ctx, { skillDir: ctx.skillDir, files: synced.files });
   out(`   ${synced.written} arquivo(s) copiado(s)/atualizado(s)`);
-  if (synced.conflicts.length) out(`   ! arquivos que voce personalizou foram mantidos; versao nova ao lado (.fv-new): ${synced.conflicts.join(", ")}`);
-  if (ensureGitignore(ctx)) out("   .gitignore do projeto atualizado");
+  if (synced.kept.length) out(`   ! arquivos do estúdio que tinham sido editados voltaram ao da skill; a versão editada ficou em: ${synced.kept.join(", ")}`);
 
-  step(2, "Dependencias, ao mesmo tempo: npm (Playwright, TypeScript) e Python (edge-tts, FFmpeg)");
+  step(2, "Dependências, ao mesmo tempo: npm (Playwright, TypeScript) e Python (edge-tts, FFmpeg)");
   const [npmRes, py] = await Promise.all([npmInstall(ctx, loadState(ctx)), ensurePython(ctx)]);
   out(py.ok ? `   edge-tts pronto (${py.mode})` : `   !! ${py.detail}`);
   const media = resolveMedia(ctx.studioDir);
-  out(media ? `   FFmpeg ${media.source}` : "   !! FFmpeg nao encontrado");
+  out(media ? `   FFmpeg ${media.source}` : "   !! FFmpeg não encontrado");
   if (!npmRes.ok) {
     out("\n!! npm falhou. Verifique a internet/proxy do npm e rode o setup de novo.");
     return 1;
   }
   saveState(ctx, { lockHash: npmRes.lockHash, ffmpegTried: py.ok });
 
-  step(3, "Chromium do Playwright (gravacao e render)");
+  step(3, "Chromium do Playwright (gravação e render)");
   const chromium = ensureChromium(ctx);
   out(chromium.ok ? `   ok (${chromium.detail})` : `   !! ${chromium.detail}`);
 
@@ -674,7 +654,7 @@ function installSystem(ctx, what) {
     }
   } else if (what === "chromium-deps") {
     if (process.platform !== "linux") {
-      out("chromium-deps so e necessario no Linux.");
+      out("chromium-deps só é necessário no Linux.");
       return 0;
     }
     const cli = path.join(ctx.studioDir, "node_modules", "playwright", "cli.js");
@@ -684,21 +664,26 @@ function installSystem(ctx, what) {
     return 1;
   }
   if (!cmd) {
-    out("Nao reconheci o gerenciador de pacotes. Instale o Python 3.9+ (com venv e pip) manualmente.");
+    out("Não reconheci o gerenciador de pacotes. Instale o Python 3.9+ (com venv e pip) manualmente.");
     return 1;
   }
   out(`Executando: ${cmd}`);
   if (!IS_WIN && /\bsudo\b/.test(cmd) && process.getuid?.() !== 0 && !process.stdin.isTTY) {
-    out("(este comando usa sudo e pode pedir senha: se o agente nao tiver terminal interativo, peca ao usuario para roda-lo)");
+    out("(este comando usa sudo e pode pedir senha: se o agente não tiver terminal interativo, peça ao usuário para rodá-lo)");
   }
   const code = live(cmd, [], { shell: true, cwd: ctx.projectRoot });
-  out(code === 0 ? "\nInstalado. Agora rode o setup de novo." : `\nO comando terminou com codigo ${code}.`);
+  out(code === 0 ? "\nInstalado. Agora rode o setup de novo." : `\nO comando terminou com código ${code}.`);
   return code;
 }
 
 /* ------------------------------------------------------------------ */
 /* run                                                                 */
 /* ------------------------------------------------------------------ */
+
+const scriptPath = (ctx) => path.join(ctx.studioDir, "tmp", "roteiro.ts");
+const manifestPath = (ctx) => path.join(ctx.studioDir, "tmp", "manifest.json");
+/** Endereço do app, como o roteiro conferido declarou. */
+const appUrl = (ctx) => String(readJson(path.join(ctx.studioDir, "tmp", "falas.json"))?.app ?? "");
 
 function mediaEnv(ctx) {
   const media = resolveMedia(ctx.studioDir);
@@ -714,154 +699,69 @@ const pidAlive = (pid) => {
   }
 };
 
-/**
- * Confere o storyboard ANTES da narracao/gravacao (falha rapido, sem gastar minutos): campos basicos,
- * abertura com antes e depois, cobertura e apresentacao dos criterios, tamanho das falas e trechos por "|" com pontuacao antes do "|".
- * A sincronia fina (beats, provas, silencio) e conferida no `run sync`.
- */
-function storyboardProblems(sb) {
-  if (!sb || typeof sb !== "object") return ["storyboard.json invalido ou ausente"];
-  const problems = [];
-  for (const key of ["featureTitle", "featureSubtitle", "appUrl", "before", "after", "changesSummary", "acceptanceCriteria", "scenes"]) {
-    if (sb[key] === undefined) problems.push(`falta o campo "${key}"`);
-  }
-  if (!Array.isArray(sb.scenes) || !sb.scenes.length) return [...problems, "sem cenas"];
-  const criteria = new Set((sb.acceptanceCriteria ?? []).map((c) => c.id));
-  const ids = new Set();
-  const presented = new Set();
-  if (sb.scenes[0]?.type !== "intro") problems.push("a primeira cena precisa ser a abertura (type intro)");
-  for (const s of sb.scenes) {
-    if (!s || !s.id) { problems.push("cena sem id"); continue; }
-    if (ids.has(s.id)) problems.push(`id de cena duplicado: ${s.id}`);
-    ids.add(s.id);
-    if (!["intro", "demo", "outro"].includes(s.type)) problems.push(`${s.id}: type invalido "${s.type}"`);
-    if (s.criterionId && !criteria.has(s.criterionId)) problems.push(`${s.id}: criterionId "${s.criterionId}" nao existe em acceptanceCriteria`);
-    if (s.type === "demo" && !s.criterionId) problems.push(`${s.id}: cena demo precisa de criterionId`);
-    const count = (t) => String(t ?? "").split(/[\s|]+/).filter(Boolean).length;
-    const size = (what, n, min, max, hint) => {
-      if (n < min || n > max) problems.push(`${s.id}: ${what} com ${n} palavras (de ${min} a ${max}): ${hint}`);
-    };
-    if (s.type === "intro") size("abertura", count(s.narration), 25, 90, "resuma como era antes, como ficou e o objetivo da mudanca");
-    if (s.type === "demo") size("narracao", count(s.narration), 8, 80, "diga onde clicar, o que digitar e o que acontece; se passar disso, divida em duas cenas");
-    if (s.type === "outro") size("encerramento", count(s.narration), 5, 45, "feche em uma ou duas frases");
-    if (s.type === "demo" && !presented.has(s.criterionId)) {
-      presented.add(s.criterionId);
-      size('apresentacao do criterio (campo "opening")', count(s.opening), 12, 50, "explique o que vai ser validado, o que deve (ou nao deve mais) acontecer e por qual regra");
-      if (s.opening && !/[.!?…]$/.test(String(s.opening).trim())) problems.push(`${s.id}: "opening" precisa terminar em ponto`);
-    } else if (s.opening) problems.push(`${s.id}: "opening" so vale na primeira cena demo de cada criterio`);
-    if (s.type === "demo") {
-      const phrases = String(s.narration ?? "").split("|").map((x) => x.trim()).filter(Boolean);
-      if (phrases.length < 2) problems.push(`${s.id}: narracao sem "|": divida em trechos (cada "|" vira um rec.beat())`);
-      phrases.forEach((ph, i) => {
-        if (count(ph) > 30) problems.push(`${s.id}: trecho ${i + 1} com ${count(ph)} palavras (maximo 30): divida com "|" + rec.beat()`);
-      });
-      phrases.slice(0, -1).forEach((ph, i) => {
-        if (!/[.,:;!?…]$/.test(ph)) problems.push(`${s.id}: trecho ${i + 1} "...${ph.slice(-30)}" acaba sem pontuacao: ponha o "|" depois de virgula ou ponto`);
-      });
-    }
-  }
-  for (const c of sb.acceptanceCriteria ?? []) {
-    if (!sb.scenes.some((s) => s.type === "demo" && s.criterionId === c.id)) problems.push(`criterio ${c.id} ("${c.label}") sem cena demo`);
-  }
-  // intro/outro nas pontas e apenas recomendado (o sync avisa, nao bloqueia: o teste de fumaca usa so intro + demo).
-  return problems;
-}
-
-/**
- * Narracao. Pode ser iniciada em segundo plano assim que o storyboard existe (`run tts`): ela anda
- * enquanto o agente escreve o script de gravacao. O `run all` espera essa execucao e reaproveita o cache.
- */
-async function runTts(ctx, extra) {
-  const lock = path.join(ctx.studioDir, "tmp", "tts.lock");
-  const other = Number(readJson(lock)?.pid);
-  if (other && other !== process.pid && pidAlive(other)) {
-    out("[tts] a narracao ja esta sendo gerada em segundo plano: aguardando terminar (sem gerar duas vezes)...");
-    while (exists(lock) && pidAlive(other)) await new Promise((r) => setTimeout(r, 2000));
-  }
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  writeJson(lock, { pid: process.pid, at: new Date().toISOString() });
-  try {
-    return await runTtsNow(ctx, extra);
-  } finally {
-    if (readJson(lock)?.pid === process.pid) fs.rmSync(lock, { force: true });
-  }
-}
-
-async function runTtsNow(ctx, extra) {
-  const sbProblems = storyboardProblems(readJson(path.join(ctx.studioDir, "tmp", "storyboard.json")));
-  if (sbProblems.length) {
-    out("[tts] ERRO no storyboard (corrija tmp/storyboard.json):");
-    for (const p of sbProblems) out(`  - ${p}`);
-    return 1;
-  }
+/** Comando da narração: a voz pronta (Edge) ou a clonada, conforme a escolha do usuário. */
+function ttsCommand(ctx, ...args) {
   const runner = pythonRunner(ctx.studioDir);
-  if (!runner || !edgeTtsVersion(runner)) {
-    out("[tts] edge-tts nao esta pronto neste projeto. Rode o setup (node <skill>/scripts/fv.mjs setup).");
-    return 2;
-  }
-  const code = await liveAsync(runner.cmd, [...runner.args, path.join(ctx.studioDir, "scripts", "generate_tts.py"), ...extra], {
-    cwd: ctx.studioDir,
-    env: {
-      ...process.env,
-      ...runner.env,
-      ...mediaEnv(ctx),
-      FV_HOME,
-      ...(voiceQuick().deps ? { FV_VOICE_PYTHON: voicePython(), FV_VOICE_ENGINE: voiceQuick().engine } : {}),
-      PYTHONIOENCODING: "utf-8",
-      PYTHONUTF8: "1",
-    },
-  });
-  if (code === 0) {
-    const audioDir = path.join(ctx.studioDir, "tmp", "audio");
-    const results = exists(audioDir) ? fs.readdirSync(audioDir).filter((n) => n.endsWith(".json")).map((n) => readJson(path.join(audioDir, n))) : [];
-    if (results.length && results.every((r) => r?.wordsSource === "edge-tts")) saveState(ctx, { edgeTtsVerifiedAt: new Date().toISOString() });
-  }
-  return code;
+  if (!runner) return null;
+  const quick = voiceQuick();
+  const env = { ...process.env, ...runner.env, ...mediaEnv(ctx), FV_HOME, ...(quick.ready ? { FV_VOICE_PYTHON: voicePython(), FV_VOICE_ENGINE: quick.engine } : {}), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" };
+  return { cmd: runner.cmd, args: [...runner.args, path.join(ctx.studioDir, "scripts", "generate_tts.py"), ...args], opts: { cwd: ctx.studioDir, env } };
 }
 
+async function runTts(ctx, signal) {
+  const c = ttsCommand(ctx);
+  if (c) return liveAsync(c.cmd, c.args, { ...c.opts, signal });
+  out(`[voz] o Python do estúdio não está pronto. Rode: node ${fvRef(ctx)} setup`);
+  return 2;
+}
+
+/** Pico de memória da voz clonada enquanto fala, em MB: o modelo de voz mais o Whisper que confere. */
+const VOICE_MB = { pocket: 2300, omni: 2500 };
+
+/** Memória que a voz vai pedir nesta geração. Voz pronta, ou frases já faladas, não pedem nada. */
+function voiceMemory(ctx) {
+  const c = currentVoice()?.kind === "clone" && ttsCommand(ctx, "--faltam");
+  return c && Number(sh(c.cmd, c.args, c.opts).stdout) ? VOICE_MB[voiceQuick().engine] : 0;
+}
+
+/** Memória que dá para usar agora, em MB. */
+function freeMb() {
+  // no Mac, "livre" não conta o cache, que o sistema devolve na hora: sem isto, só um navegador gravaria por vez
+  const stat = process.platform === "darwin" ? String(sh("vm_stat", []).stdout) : "";
+  const pages = [...stat.matchAll(/^Pages (?:free|inactive|speculative):\s+(\d+)/gm)].reduce((n, m) => n + Number(m[1]), 0);
+  return Number(process.env.FV_FREE_MB) || (pages * Number(/page size of (\d+)/.exec(stat)?.[1] ?? 0) || (process.availableMemory?.() ?? os.freemem())) / 2 ** 20;
+}
+
+/** Apaga o que foi gerado. O roteiro e a sessão de login ficam (com --all, some tudo de tmp/). Os vídeos prontos em out/ ficam. */
 function clean(ctx, all) {
-  const studio = ctx.studioDir;
-  for (const d of ["tmp/raw", "tmp/audio", "tmp/render", "out"]) {
-    const dir = path.join(studio, d);
-    if (exists(dir)) for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
-  }
-  if (all && exists(path.join(studio, "tmp"))) {
-    for (const n of fs.readdirSync(path.join(studio, "tmp"))) {
-      if (!["raw", "audio"].includes(n)) fs.rmSync(path.join(studio, "tmp", n), { recursive: true, force: true });
-    }
-  }
-  fs.rmSync(path.join(studio, "tmp", "manifest.json"), { force: true });
-  out(`[clean] midias geradas removidas${all ? " (inclusive storyboard e script de gravacao)" : ""}.`);
+  const tmp = path.join(ctx.studioDir, "tmp");
+  const keep = /\.(ts|js|mjs)$|^sessao\.json$/;
+  for (const n of exists(tmp) ? fs.readdirSync(tmp) : []) if (all || !keep.test(n)) fs.rmSync(path.join(tmp, n), { recursive: true, force: true });
+  out(`[clean] arquivos temporários apagados${all ? ", inclusive o roteiro" : ""}. Os vídeos prontos continuam em out/.`);
   return 0;
 }
 
-/** Etapas que sao um script do estudio, rodado direto (o `npm run` so somava tempo de partida). */
-const STEP_SCRIPT = {
-  record: "tmp/record_feature.ts",
-  prints: "scripts/build_prints.ts",
-  sync: "scripts/build_manifest.ts",
-  render: "scripts/render.ts",
-  test: "scripts/test_timeline.ts",
-  smoke: "scripts/smoke_test.ts",
-};
-const RUN_STEPS = ["all", "video", "tts", "clean", "typecheck", ...Object.keys(STEP_SCRIPT)];
-
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
+const isLocal = (url) => url.startsWith("file:") || (URL.canParse(url) && (LOCAL_HOSTS.includes(new URL(url).hostname) || new URL(url).hostname.endsWith(".localhost")));
+
+/** O que não é código do app: o estúdio e a própria skill, instalada na pasta de qualquer agente. */
+const NOT_APP = [`:(top,exclude,glob)**/${STUDIO_DIRNAME}/**`, ":(top,exclude)*skills/feature-video*", ":(top,exclude)*skills-lock.json", ":(top,exclude).claude", ":(top,exclude).agents"];
 
 /**
- * Assinatura do codigo do app (commit + mudancas locais): com ela igual, a gravacao de uma cena continua valendo.
- * null (sempre regrava) para app remoto ou projeto sem git, onde nao da para saber se o app mudou.
+ * Código do app que está sendo gravado: `state` (commit + mudanças locais) diz se uma gravação continua valendo, `label`
+ * vai escrito no vídeo. Vazio para app remoto ou projeto sem git: ali não dá para saber que versão está no ar.
  */
-function appState(ctx) {
-  const url = String(readJson(path.join(ctx.studioDir, "tmp", "storyboard.json"))?.appUrl ?? "");
-  if (!url.startsWith("file:") && !LOCAL_HOSTS.includes(URL.canParse?.(url) ? new URL(url).hostname : "")) return null;
-  const git = (...args) => spawnSync("git", [...args, "--", ":/", `:(top,exclude,glob)**/${STUDIO_DIRNAME}/**`], { cwd: ctx.projectRoot, windowsHide: true, maxBuffer: 1 << 28 });
-  const head = sh("git", ["rev-parse", "HEAD"], { cwd: ctx.projectRoot });
+function appVersion(ctx) {
+  const url = appUrl(ctx);
+  if (!isLocal(url)) return null;
+  const git = (...args) => spawnSync("git", [...args, "--", ":/", ...NOT_APP], { cwd: ctx.projectRoot, windowsHide: true, maxBuffer: 1 << 28 });
+  const head = sh("git", ["rev-parse", "--short", "HEAD"], { cwd: ctx.projectRoot });
   const diff = git("diff", "HEAD", "--binary");
   const untracked = git("ls-files", "--others", "--exclude-standard", "-z");
   if (head.status || diff.status || untracked.status) return null;
   const h = crypto.createHash("sha256").update(`${head.stdout}${url}`).update(diff.stdout);
-  for (const rel of String(untracked.stdout).split("\0").filter(Boolean)) {
+  const news = String(untracked.stdout).split("\0").filter(Boolean);
+  for (const rel of news) {
     const file = path.join(ctx.projectRoot, rel);
     try {
       const st = fs.statSync(file);
@@ -870,7 +770,7 @@ function appState(ctx) {
       h.update(rel);
     }
   }
-  return h.digest("hex");
+  return { state: h.digest("hex"), label: `${head.stdout.trim()}${diff.stdout.length || news.length ? " com mudanças locais" : ""}` };
 }
 
 function fmtSec(sec) {
@@ -878,61 +778,54 @@ function fmtSec(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-async function httpOk(url) {
+/** null = respondeu (mesmo com erro de certificado: o navegador do roteiro pode aceitar). Senão, o motivo. */
+async function unreachable(url) {
+  if (!/^https?:/.test(url)) return null;
   try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 3000);
-    const r = await fetch(url, { signal: ctl.signal, redirect: "manual" });
-    clearTimeout(t);
-    return r.status < 500;
-  } catch {
-    return false;
+    await fetch(url, { signal: AbortSignal.timeout(4000), redirect: "manual" });
+    return null;
+  } catch (e) {
+    const code = e?.cause?.code ?? e?.name ?? "";
+    return /CERT|SSL|TLS|SIGNED|EPROTO/i.test(code) ? null : code || "sem resposta";
   }
 }
 
-/** Se o app local nao responde, sobe o script dev/start do projeto e espera a porta (ate 90s). */
-async function ensureAppRunning(ctx) {
-  const sb = readJson(path.join(ctx.studioDir, "tmp", "storyboard.json")) ?? {};
-  const url = sb.appUrl;
-  if (!url || (await httpOk(url))) return { ok: true };
-  let host = "";
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return { ok: true };
+/** App local parado: sobe o script dev/start do projeto e espera o endereço responder (até 90 s). */
+async function ensureAppRunning(ctx, url = appUrl(ctx)) {
+  const why = await unreachable(url);
+  if (!why) return {};
+  if (!isLocal(url)) {
+    out(`   aviso: ${url} não respondeu ao comando (${why}). Se o navegador também não abrir, confira o endereço, a VPN e o proxy.`);
+    return {}; // o navegador usa o proxy do sistema, que o Node não enxerga
   }
-  if (!LOCAL_HOSTS.includes(host)) return { ok: true }; // app remoto: o record avisa
   const pkg = readJson(path.join(ctx.projectRoot, "package.json"));
   const script = ["dev", "start", "serve"].find((n) => pkg?.scripts?.[n]);
-  if (!script) return { ok: true };
-  out(`   o app nao responde em ${url}: subindo "npm run ${script}" em segundo plano...`);
+  if (!script) return { error: `o app não está no ar em ${url}. Suba o app e rode de novo.` };
+  out(`   o app não responde em ${url}: subindo "npm run ${script}"...`);
   const child = spawn(`npm run ${script}`, { cwd: ctx.projectRoot, shell: true, stdio: "ignore", detached: !IS_WIN, windowsHide: true });
   child.unref();
   const stop = () => {
+    if (IS_WIN) return killTree(child);
     try {
-      if (IS_WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
-      else process.kill(-child.pid, "SIGTERM");
+      process.kill(-child.pid, "SIGTERM");
     } catch {
-      /* ja terminou */
+      /* já terminou */
     }
   };
   for (let i = 0; i < 90; i++) {
-    if (await httpOk(url)) {
-      out(`   app no ar em ${url}`);
-      return { ok: true, stop };
-    }
+    if (!(await unreachable(url))) return { stop };
     await new Promise((r) => setTimeout(r, 1000));
   }
   stop();
-  return { ok: false, detail: `o app nao respondeu em ${url} depois de "npm run ${script}". Suba o app e rode de novo.` };
+  return { error: `o app não respondeu em ${url} depois de "npm run ${script}". Suba o app e rode de novo.` };
 }
 
-/** Sem voz escolhida, ou com a voz clonada sem motor pronto: para ANTES de gastar tempo (a skill pergunta ao usuario). */
+/** Sem voz escolhida, ou com a voz clonada sem motor pronto: para ANTES de gastar tempo (a skill pergunta ao usuário). */
 function voiceGate(ctx) {
   const fv = fvRef(ctx);
   if (!voiceChosen()) {
-    out("\nVOZ AINDA NAO ESCOLHIDA: pergunte ao usuario qual voz usar antes de gerar o video.");
-    out(`  Opcoes: a voz dele (gravar agora: node ${fv} voice), uma voz pronta (node ${fv} voice use antonio|francisca)`);
+    out("\nVOZ AINDA NÃO ESCOLHIDA: pergunte ao usuário qual voz usar antes de gerar o vídeo.");
+    out(`  Opções: a voz dele (gravar agora: node ${fv} voice), uma voz pronta (node ${fv} voice use antonio|francisca)`);
     out("STATUS: NEEDS_VOICE");
     return 4;
   }
@@ -940,7 +833,7 @@ function voiceGate(ctx) {
   if (cur.kind !== "clone") return 0;
   const info = voiceQuick();
   if (!info.voices.some((v) => v.name === cur.id)) {
-    out(`\nA voz clonada "${cur.id}" nao existe neste computador. Rode: node ${fv} voice`);
+    out(`\nA voz clonada "${cur.id}" não existe neste computador. Rode: node ${fv} voice`);
     out("STATUS: NEEDS_VOICE");
     return 4;
   }
@@ -948,7 +841,7 @@ function voiceGate(ctx) {
     if (info.ready && exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
     const code = voiceSetup(ctx);
     if (code !== 0) {
-      out(`\nA voz clonada ainda nao esta pronta: rode node ${fv} voice setup e veja a mensagem.`);
+      out(`\nA voz clonada ainda não está pronta: rode node ${fv} voice setup e veja a mensagem.`);
       out("STATUS: NEEDS_VOICE");
       return 4;
     }
@@ -956,127 +849,163 @@ function voiceGate(ctx) {
   return 0;
 }
 
-/** Um comando, video inteiro: (tts || record) -> (prints || sync -> render), com resumo final amigavel. */
-async function runAll(ctx, extra, opts) {
+/** Código de saída de um erro que o motor não previu (studio/scripts/media.ts). */
+const INTERNAL = 70;
+
+/** Um comando, o vídeo inteiro. Cada etapa confere o próprio resultado e para com a lista do que corrigir. */
+async function runAll(ctx) {
   const t0 = Date.now();
-  const sb = path.join(ctx.studioDir, "tmp", "storyboard.json");
-  if (!exists(sb)) {
-    out("Falta o roteiro .feature-video-studio/tmp/storyboard.json (o agente escreve conforme o SKILL.md).");
-    return 1;
-  }
-  const sbProblems = storyboardProblems(readJson(sb));
-  if (sbProblems.length) {
-    out("[erro] Corrija .feature-video-studio/tmp/storyboard.json antes de gerar:");
-    for (const p of sbProblems) out(`  - ${p}`);
-    return 1;
-  }
   const gate = voiceGate(ctx);
   if (gate) return gate;
-  const fvs = path.relative(ctx.projectRoot, path.join(ctx.studioDir, "scripts", "fv.mjs"));
-  const stop = (step, code) => {
-    out(`\n✗ Parou na etapa "${step}". Corrija o que a mensagem acima indica e rode de novo: node ${fvs} run all`);
-    out("  (as etapas anteriores ficam em cache: so o que mudou e refeito)");
+  const times = {};
+  const step = async (name, env, signal) => {
+    const t = Date.now();
+    let code = await runStep(ctx, name, env, signal);
+    if (code === INTERNAL && !signal?.aborted) {
+      out(`[${name}] erro interno: tentando mais uma vez`);
+      code = await runStep(ctx, name, env, signal);
+    }
+    times[name] = Math.round((Date.now() - t) / 100) / 10;
     return code;
   };
-  out(`\n━━ 1/2 Narracao (${voiceLabel()}) + gravacao dos criterios no app real, ao mesmo tempo ━━`);
-  const app = await ensureAppRunning(ctx);
-  if (!app.ok) {
-    out(`✗ ${app.detail}`);
-    return 1;
-  }
-  // Tempo de cada etapa: impresso no fim e salvo em out/timings.json (base para medir otimizacoes)
-  const timings = {};
-  const timed = async (name, fn) => {
-    const t = Date.now();
-    try {
-      return await fn();
-    } finally {
-      timings[name] = Math.round((Date.now() - t) / 100) / 10;
+  const stop = (code) => {
+    if (code === INTERNAL) {
+      out("\nPAROU por um erro interno da skill, que se repetiu. O roteiro não é a causa: não mude nada nele.");
+      out("Mostre as linhas do ERRO INTERNO ao usuário e o endereço para avisar: https://github.com/morettto/feature-video/issues");
+      return code;
     }
+    out(`\nPAROU: corrija tudo que está listado acima e rode de novo: node ${fvRef(ctx)} run all`);
+    out("(só o que mudou é refeito)");
+    return code || 1;
   };
-  let recCode;
-  let ttsCode;
+
+  const wrong = await step("check");
+  if (wrong) return stop(wrong);
+  const app = await ensureAppRunning(ctx);
+  if (app.error) {
+    out(`\n[tela] ${app.error}`);
+    return stop();
+  }
+  const version = appVersion(ctx);
+  const env = { FV_REUSE: "1", FV_APP_STATE: version?.state ?? "", FV_COMMIT: version?.label ?? "" };
+  // enquanto a voz clonada fala, a gravação abre menos navegadores; sem memória para as duas, a voz espera a gravação
+  const voiceMb = voiceMemory(ctx);
+  const free = freeMb();
+  const apart = voiceMb > 0 && free < voiceMb + 500;
+  if (apart) out(`[voz] pouca memória livre (${Math.round(free)} MB): primeiro a gravação, depois a voz`);
+  // gravação com problema interrompe a voz: o roteiro vai mudar, e as frases já faladas ficam guardadas
+  const giveUp = new AbortController();
+  const speak = () => step("tts", {}, giveUp.signal);
   try {
-    [ttsCode, recCode] = await Promise.all([timed("voz", () => runTts(ctx, [])), timed("gravacao", () => run(ctx, "record", [], opts, { FV_RECORD_REUSE: "1" }))]);
+    const film = step("record", { ...env, FV_FREE_MB: String(apart ? free : free - voiceMb) }).then((code) => {
+      if (code) giveUp.abort();
+      return code;
+    });
+    const [voice, screen] = await Promise.all([apart ? film.then((code) => code || speak()) : speak(), film]);
+    if (screen || voice) return stop(screen || voice);
   } finally {
     app.stop?.();
   }
-  if (ttsCode !== 0) return stop("tts", ttsCode);
-  if (recCode !== 0) return stop("record", recCode);
-  out("\n━━ 2/2 Prints de cada criterio + montagem do MP4 (Full HD) ━━");
-  const video = async () => {
-    for (const step of ["sync", "render"]) {
-      const code = await timed(step, () => run(ctx, step, step === "sync" ? extra : [], opts));
-      if (code !== 0) return [step, code];
-    }
-    return null;
-  };
-  const [failed, printsCode] = await Promise.all([video(), timed("prints", () => run(ctx, "prints", [], opts))]);
-  if (failed) return stop(...failed);
-  if (printsCode !== 0) return stop("prints", printsCode);
-  timings.total = Math.round((Date.now() - t0) / 100) / 10;
-  writeJson(path.join(ctx.studioDir, "out", "timings.json"), { ...timings, at: new Date().toISOString(), engine: voiceQuick().engine, threads: os.cpus().length });
-  const manifest = readJson(path.join(ctx.studioDir, "tmp", "manifest.json")) ?? {};
-  const mp4 = path.join(ctx.studioDir, "out", "feature-demo.mp4");
-  const frames = (manifest.scenes ?? []).reduce((a, s) => a + s.durationInFrames, 0);
-  out("\n────────────────────────────────────────────────────────────");
-  out("  ✅ VIDEO PRONTO");
-  out("────────────────────────────────────────────────────────────");
-  out(`  MP4       : ${mp4}`);
-  out(`  Legendas  : ${path.join(ctx.studioDir, "out", "feature-demo.srt")}`);
-  out(`  Prints    : ${path.join(ctx.studioDir, "out", "prints")}  (abra index.html; prints.md para colar no PR)`);
-  out(`  Duracao   : ${fmtSec(frames / 30)}  |  ${(manifest.acceptanceCriteria ?? []).length} criterio(s) comprovado(s)`);
-  out(`  Voz       : ${manifest.voiceClone ? `clonada "${manifest.voiceClone}"` : manifest.voice ?? "edge-tts"}`);
-  out(`  Tempo     : ${fmtSec((Date.now() - t0) / 1000)}  (${Object.entries(timings).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${fmtSec(v)}`).join(", ")})`);
+  for (const name of ["sync", "render", "evidence"]) {
+    const code = await step(name, env);
+    if (code) return stop(code);
+  }
+
+  const total = (Date.now() - t0) / 1000;
+  writeJson(path.join(ctx.studioDir, "tmp", "tempos.json"), { ...times, total });
+  const m = readJson(manifestPath(ctx));
+  const dir = path.join(ctx.studioDir, m.out);
+  const label = { check: "roteiro", tts: "voz", record: "gravação", sync: "encaixe", render: "montagem", evidence: "provas" };
+  let at = 0;
+  const starts = Object.fromEntries(m.chapters.map((c) => [c.id, [at, (at += c.frames)][0]]));
+  out("\nVIDEO PRONTO");
+  out(`  vídeo      ${path.join(dir, `${path.basename(dir)}.mp4`)}  (${fmtSec(at / 30)}, ${(fs.statSync(path.join(dir, `${path.basename(dir)}.mp4`)).size / 2 ** 20).toFixed(1).replace(".", ",")} MB)`);
+  out(`  legendas   ${path.join(dir, `${path.basename(dir)}.srt`)}`);
+  out(`  provas     ${path.join(dir, "prints", "index.html")}  (prints.md cola no PR ou no item de trabalho)`);
+  out(`  conferir   ${path.join(dir, "auditoria")}  (um quadro de cada passo: olhe todas as folhas antes de entregar)`);
+  m.criteria.forEach((c, i) => out(`  ${fmtSec(starts[c.id] / 30).padStart(6)}     ${i + 1}. ${c.name}`));
+  out(`  voz        ${m.voice}`);
+  for (const n of m.notes) out(`  atenção    ${n}`);
+  out(`  tempo      ${fmtSec(total)}  (${Object.entries(times).map(([k, v]) => `${label[k]} ${String(v).replace(".", ",")}s`).join(", ")})`);
   return 0;
 }
 
-/** Muito acima do normal ate em PC fraco (4 threads: render 1min25 para 4 min de video): passou disso, travou. */
-const STEP_LIMIT_MIN = { record: 30, prints: 10, sync: 5, render: 20 };
+/** Etapas que são um script do estúdio. */
+const STEP_SCRIPT = { check: "check", login: "login", look: "look", record: "record", sync: "sync", render: "render", evidence: "evidence" };
+const RUN_STEPS = ["all", "tts", "clean", ...Object.keys(STEP_SCRIPT)];
+/** Muito acima do normal até em computador fraco: passou disso, travou. */
+const STEP_LIMIT_MIN = { check: 2, login: 15, look: 5, record: 30, sync: 5, render: 20, evidence: 5 };
 
-/** Antes de qualquer etapa: estudio antigo, editado ou sem FFmpeg e consertado sozinho, sem depender do agente. */
-async function runRepaired(ctx, args, opts) {
-  const broken = !hasNodeModules(ctx) || !resolveMedia(ctx.studioDir) || changedScripts(ctx).length > 0;
-  if (!broken || !ctx.templateDir || process.env.FV_REPAIRED) return run(ctx, args[0], args.slice(1), opts);
-  out("Estudio desatualizado, alterado ou incompleto: preparando de novo antes de continuar.");
-  const code = await setup(ctx, opts);
-  if (code !== 0) return code;
-  return live(process.execPath, [path.join(ctx.studioDir, "scripts", "fv.mjs"), "run", ...args, ...(opts.all ? ["--all"] : [])], { cwd: ctx.projectRoot, env: { ...process.env, FV_REPAIRED: "1" } });
+async function runStep(ctx, name, moreEnv = {}, signal, args = []) {
+  if (name === "tts") return runTts(ctx, signal);
+  const env = { ...process.env, ...mediaEnv(ctx), ...browserEnv(ctx), FV_FREE_MB: String(freeMb()), ...moreEnv };
+  const bin = (...p) => path.join(ctx.studioDir, "node_modules", ...p);
+  const opts = { cwd: ctx.studioDir, env, limitMin: Number(process.env.FV_STEP_LIMIT_MIN) || STEP_LIMIT_MIN[name] };
+  const script = liveAsync(process.execPath, [bin("tsx", "dist", "cli.mjs"), `scripts/${STEP_SCRIPT[name]}.ts`, ...args], opts);
+  if (name !== "check") return script;
+  const types = liveAsync(process.execPath, [bin("typescript", "bin", "tsc"), "--noEmit"], opts);
+  return (await script) || (await types);
 }
 
-async function run(ctx, stepName, extra, opts, moreEnv = {}) {
-  if (!RUN_STEPS.includes(stepName)) {
-    out(`Etapa desconhecida "${stepName}". Use: ${RUN_STEPS.join(" | ")}`);
+/** Passeio pelo app antes de escrever o roteiro. */
+async function look(ctx, args) {
+  const url = args.find((a) => /^https?:/.test(a)) || appUrl(ctx);
+  const app = url ? await ensureAppRunning(ctx, url) : {};
+  if (app.error) {
+    out(`[olhar] ${app.error}`);
     return 1;
   }
+  try {
+    return await runStep(ctx, "look", {}, undefined, args);
+  } finally {
+    app.stop?.();
+  }
+}
+
+/** Antes de qualquer etapa: estúdio antigo, editado ou sem FFmpeg é consertado sozinho, sem depender do agente. */
+async function runRepaired(ctx, args, opts) {
+  if (!RUN_STEPS.includes(args[0])) {
+    out(`Etapa desconhecida "${args[0] ?? ""}". Use: ${RUN_STEPS.join(" | ")}`);
+    return 1;
+  }
+  const broken = !hasNodeModules(ctx) || !resolveMedia(ctx.studioDir) || changedFiles(ctx).length > 0;
+  if (!broken || !ctx.templateDir || process.env.FV_REPAIRED) return runLocked(ctx, args[0], args.slice(1), opts);
+  out("Estúdio desatualizado, alterado ou incompleto: preparando de novo antes de continuar.");
+  const code = await setup(ctx, opts);
+  if (code !== 0) return code;
+  return live(process.execPath, [path.join(ctx.studioDir, "scripts", "fv.mjs"), "run", ...args], { cwd: ctx.projectRoot, env: { ...process.env, FV_REPAIRED: "1" } });
+}
+
+/** Uma geração por vez em cada projeto: duas ao mesmo tempo escreveriam nos mesmos arquivos. */
+async function runLocked(ctx, name, extra, opts) {
   if (!hasNodeModules(ctx) || !resolveMedia(ctx.studioDir)) {
-    out("O estudio nao esta pronto neste projeto (dependencias ou FFmpeg). O video so e montado com FFmpeg; nao use outra ferramenta. Rode: node <pasta-da-skill>/scripts/fv.mjs setup");
+    out(`O estúdio não está pronto neste projeto (dependências ou FFmpeg). Rode: node ${fvRef(ctx)} setup`);
     return 2;
   }
-  if (stepName === "all" || stepName === "video") return runAll(ctx, extra, opts);
-  if (stepName === "tts") return runTts(ctx, extra);
-  if (stepName === "clean") return clean(ctx, opts.all || extra.includes("--all"));
-  if (stepName === "record" && !exists(path.join(ctx.studioDir, "tmp", "record_feature.ts"))) {
-    out("Falta tmp/record_feature.ts (escreva o roteiro de gravacao conforme o SKILL.md).");
+  if (name === "clean") return clean(ctx, opts.all || extra.includes("--all"));
+  if (!["login", "look"].includes(name) && !exists(scriptPath(ctx))) {
+    out("Falta o roteiro: .feature-video-studio/tmp/roteiro.ts (formato em references/roteiro.md, na pasta da skill).");
     return 1;
   }
-  const env = { ...process.env, ...mediaEnv(ctx), ...moreEnv };
-  if (stepName === "record") {
-    const state = appState(ctx);
-    if (state) env.FV_APP_STATE = state;
+  const lock = path.join(ctx.studioDir, "tmp", "em-andamento.json");
+  const other = readJson(lock);
+  if (other && other.pid !== process.pid && pidAlive(other.pid) && Date.now() - other.at < 2 * 3600_000) {
+    out(`Já há uma geração em andamento neste projeto (processo ${other.pid}, há ${fmtSec((Date.now() - other.at) / 1000)}). Espere ela terminar.`);
+    return 5;
   }
-  const bin = (...p) => path.join(ctx.studioDir, "node_modules", ...p);
-  const cmd = stepName === "typecheck" ? [bin("typescript", "bin", "tsc"), "--noEmit"] : [bin("tsx", "dist", "cli.mjs"), STEP_SCRIPT[stepName]];
-  const code = await liveAsync(process.execPath, [...cmd, ...extra], { cwd: ctx.studioDir, env, limitMin: STEP_LIMIT_MIN[stepName] && (Number(process.env.FV_STEP_LIMIT_MIN) || STEP_LIMIT_MIN[stepName]) });
-  if (stepName === "smoke" && code === 0 && !extra.includes("--reuse-audio")) {
-    const now = new Date().toISOString();
-    saveState(ctx, { smokePassedAt: now, edgeTtsVerifiedAt: now });
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  writeJson(lock, { pid: process.pid, at: Date.now() });
+  try {
+    // o resto do computador tem preferência: os processos filhos herdam a prioridade baixa
+    os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {
+    /* sem permissão: segue na prioridade normal */
   }
-  if (stepName === "render" && code === 0) {
-    const mp4 = path.join(ctx.studioDir, "out", "feature-demo.mp4");
-    if (exists(mp4)) out(`\n[render] Video pronto: ${mp4} (${(fs.statSync(mp4).size / 1024 / 1024).toFixed(1)} MB)`);
+  try {
+    return await (name === "all" ? runAll(ctx) : name === "look" ? look(ctx, extra) : runStep(ctx, name, {}, undefined, extra));
+  } finally {
+    fs.rmSync(lock, { force: true });
   }
-  return code;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1092,13 +1021,21 @@ function setFvConfig(patch) {
   fs.mkdirSync(FV_HOME, { recursive: true });
   writeJson(fvConfigPath(), { ...fvConfig(), ...patch });
 }
-/** Grava a escolha do usuario (vale para todos os projetos do computador). */
+/** Grava a escolha do usuário (vale para todos os projetos do computador). */
 const chooseVoice = (patch) => setFvConfig({ ...patch, voiceChosenAt: new Date().toISOString() });
-/** O usuario ja escolheu a voz alguma vez? (sem isso o video NAO e gerado: a skill pergunta antes) */
+/** Apaga a voz e as gravações que deram origem a ela. */
+function deleteVoice(name) {
+  fs.rmSync(path.join(FV_HOME, "voices", name), { recursive: true, force: true });
+  const dir = path.join(FV_HOME, "recordings");
+  const mine = new RegExp(`^${name}-\\d{13}(-\\d+)?\\.wav$`);
+  for (const f of exists(dir) ? fs.readdirSync(dir) : []) if (mine.test(f)) fs.rmSync(path.join(dir, f), { force: true });
+  if (fvConfig().voiceClone === name) setFvConfig({ voiceClone: null, voiceChosenAt: null });
+}
+/** O usuário já escolheu a voz alguma vez? (sem isso o vídeo NÃO é gerado: a skill pergunta antes) */
 const voiceChosen = () => !!(fvConfig().voiceChosenAt || fvConfig().voiceClone);
 const voiceEnv = () => ({ ...process.env, FV_HOME, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", ...(readJson(path.join(FV_HOME, "voice-ready.json"))?.engine ? { FV_VOICE_ENGINE: readJson(path.join(FV_HOME, "voice-ready.json")).engine } : {}) });
 
-/** Pasta com voice_clone.py + voice_studio.html (skill primeiro, copia do estudio como plano B). */
+/** Pasta com voice_clone.py + voice_studio.html (skill primeiro, cópia do estúdio como plano B). */
 function voiceScriptsDir(ctx) {
   for (const d of [ctx.templateDir && path.join(ctx.templateDir, "scripts"), path.join(ctx.studioDir, "scripts")]) {
     if (d && exists(path.join(d, "voice_clone.py")) && exists(path.join(d, "voice_studio.html"))) return d;
@@ -1131,7 +1068,7 @@ function voicePy(ctx, args, opts = {}) {
   return live(voicePython(), [voiceScript(ctx), ...args], { env: voiceEnv(), ...opts });
 }
 
-/** Restos de motores antigos (OpenVoice, Qwen, Pocket): caches da propria skill, nunca as vozes gravadas. */
+/** Restos de motores antigos (OpenVoice, Qwen, Pocket): caches da própria skill, nunca as vozes gravadas. */
 function removeOldVoiceEngine() {
   const models = path.join(FV_HOME, "models");
   const old = [
@@ -1158,10 +1095,10 @@ function nvidiaVramMb() {
 }
 
 /**
- * Motor da voz clonada pelo hardware (o usuario nao precisa saber):
+ * Motor da voz clonada pelo hardware (o usuário não precisa saber):
  *   omni   (OmniVoice, voz praticamente igual): GPU NVIDIA >= 4 GB, ou CPU >= 16 threads com >= 16 GB de RAM
  *   pocket (Pocket TTS, leve, qualquer notebook): o resto
- * FV_VOICE_ENGINE ou `voice engine <omni|pocket>` forcam.
+ * FV_VOICE_ENGINE ou `voice engine <omni|pocket>` forçam.
  */
 function pickVoiceEngine() {
   const forced = (process.env.FV_VOICE_ENGINE || fvConfig().voiceEngine || "").toLowerCase();
@@ -1173,16 +1110,16 @@ function pickVoiceEngine() {
   return { engine, gpu: engine === "omni" && vram >= 4000, vram, threads, ramGb: Math.round(ramGb), forced: engine === forced };
 }
 
-/** Instala o motor de voz do nivel deste computador (uma vez, sem conta nem login). */
+/** Instala o motor de voz do nível deste computador (uma vez, sem conta nem login). */
 function voiceSetup(ctx) {
   out("\n/feature-video :: preparando a voz clonada (uma vez por computador, serve para todos os projetos)");
   if (!voiceScriptsDir(ctx)) {
-    out("!! arquivos da voz nao encontrados na skill. Atualize a skill (npx skills add morettto/feature-video).");
+    out("!! arquivos da voz não encontrados na skill. Atualize a skill (npx skills add morettto/feature-video).");
     return 1;
   }
   const sys = findSystemPython();
   if (!sys || Number(sys.version.split(".")[1]) < 10) {
-    out(`!! a voz precisa do Python 3.10+. Peca permissao ao usuario e rode: node ${fvRef(ctx)} install-system python`);
+    out(`!! a voz precisa do Python 3.10+. Peça permissão ao usuário e rode: node ${fvRef(ctx)} install-system python`);
     return 3;
   }
   const hw = pickVoiceEngine();
@@ -1194,7 +1131,7 @@ function voiceSetup(ctx) {
     if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
     const r = sh(sys.cmd, [...sys.args, "-m", "venv", VOICE_VENV]);
     if (r.status !== 0 || !exists(voicePython())) {
-      out(`!! nao consegui criar o ambiente (${firstLine(r.stderr || r.stdout)}).${process.platform === "linux" ? " Falta o python3-venv: rode install-system python." : ""}`);
+      out(`!! não consegui criar o ambiente (${firstLine(r.stderr || r.stdout)}).${process.platform === "linux" ? " Falta o python3-venv: rode install-system python." : ""}`);
       return 3;
     }
   }
@@ -1204,28 +1141,28 @@ function voiceSetup(ctx) {
     out("!! falhou ao instalar o motor de voz. Verifique a internet e rode `voice setup` de novo.");
     return 1;
   };
-  // Conferencia da fala (Whisper) e audio: os dois motores usam.
+  // Conferência da fala (Whisper) e áudio: os dois motores usam.
   if (!has("faster_whisper, soundfile, scipy, numpy") && pip(["faster-whisper", "soundfile", "scipy", "numpy", "huggingface_hub"]) !== 0) return fail();
   if (hw.engine === "pocket") {
     if (!has("onnxruntime, sentencepiece") && pip(["onnxruntime", "sentencepiece"]) !== 0) return fail();
   } else {
     if (!has("torch, torchaudio")) {
-      // GPU: roda CUDA. Sem GPU: roda CPU (no Linux a roda CPU tem ~200 MB; a padrao traz CUDA, ~3 GB).
+      // GPU: roda CUDA. Sem GPU: roda CPU (no Linux a roda CPU tem ~200 MB; a padrão traz CUDA, ~3 GB).
       const index = hw.gpu ? "https://download.pytorch.org/whl/cu126" : process.platform === "linux" ? "https://download.pytorch.org/whl/cpu" : null;
       let code = pip(["torch", "torchaudio", ...(index ? ["--index-url", index] : [])]);
       if (code !== 0 && index) code = pip(["torch", "torchaudio"]);
       if (code !== 0) return fail();
     }
     if (!has("omnivoice, pydub, transformers")) {
-      // sem as dependencias de demo/treino do OmniVoice (gradio, tensorboard...): so o que a voz usa
+      // sem as dependências de demo/treino do OmniVoice (gradio, tensorboard...): só o que a voz usa
       if (pip(["transformers>=5.3,<6", "accelerate", "pydub", "audioop-lts; python_version>='3.13'"]) !== 0 || pip(["--no-deps", "omnivoice==0.2.1"]) !== 0) return fail();
     }
-    // Whisper na GPU (int8_float16) e ~3x mais rapido; as DLLs CUDA vem destes pacotes. Se falhar, cai para CPU.
+    // Whisper na GPU (int8_float16) é ~3x mais rápido; as DLLs CUDA vêm destes pacotes. Se falhar, cai para CPU.
     if (hw.gpu && !has("nvidia.cublas, nvidia.cudnn")) {
       pip(["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]);
     }
   }
-  out(`\n[2/2] Modelos (${hw.engine === "omni" ? "voz ~3,3 GB" : "voz ~165 MB"} + conferencia da fala ~1,6 GB, so na 1a vez, sem login)`);
+  out(`\n[2/2] Modelos (${hw.engine === "omni" ? "voz ~3,3 GB" : "voz ~165 MB"} + conferência da fala ~1,6 GB, só na 1a vez, sem login)`);
   const code = voicePy(ctx, ["fetch"], { env: { ...voiceEnv(), FV_VOICE_ENGINE: hw.engine } });
   if (code !== 0) return code;
   writeJson(READY_MARK(), { engine: hw.engine, gpu: hw.gpu, threads: hw.threads, ramGb: hw.ramGb, at: new Date().toISOString() });
@@ -1234,7 +1171,7 @@ function voiceSetup(ctx) {
   return 0;
 }
 
-const CONSENT_TEXT = "a voz e minha ou tenho autorizacao da pessoa para clona-la e usa-la nos videos";
+const CONSENT_TEXT = "a voz é minha ou tenho autorização da pessoa para cloná-la e usá-la nos vídeos";
 
 function slugName(s) {
   return String(s ?? "")
@@ -1260,8 +1197,8 @@ function openBrowser(url) {
 
 /** Vozes garantidas (sempre oferecidas). As demais pt-BR entram se o edge-tts confirmar que existem. */
 const BUILTIN_VOICES = [
-  { id: "pt-BR-AntonioNeural", label: "Antonio", desc: "Masculina · clara e firme", gender: "m" },
-  { id: "pt-BR-FranciscaNeural", label: "Francisca", desc: "Feminina · calorosa e acolhedora", gender: "f" },
+  { id: "pt-BR-AntonioNeural", label: "Antonio", desc: "Masculina, clara e firme", gender: "m" },
+  { id: "pt-BR-FranciscaNeural", label: "Francisca", desc: "Feminina, calorosa e acolhedora", gender: "f" },
 ];
 const VOICES_CACHE = () => path.join(FV_HOME, "edge-voices.json");
 const LIST_CODE =
@@ -1277,7 +1214,7 @@ function edgeVoices() {
     if (all.some((x) => x.id === v.id)) continue;
     const name = v.id.replace(/^pt-BR-/, "").replace(/(Multilingual)?Neural$/, "");
     const female = /female/i.test(v.gender);
-    all.push({ id: v.id, label: name, desc: `${female ? "Feminina" : "Masculina"}${/Multilingual/.test(v.id) ? " · multilíngue" : ""}`, gender: female ? "f" : "m" });
+    all.push({ id: v.id, label: name, desc: `${female ? "Feminina" : "Masculina"}${/Multilingual/.test(v.id) ? ", multilíngue" : ""}`, gender: female ? "f" : "m" });
   }
   return all;
 }
@@ -1295,7 +1232,7 @@ async function refreshEdgeVoices(ctx) {
       writeJson(cache, parsed);
     }
   } catch {
-    /* sem rede: so as garantidas */
+    /* sem rede: só as garantidas */
   }
 }
 
@@ -1335,15 +1272,15 @@ async function buildPreview(ctx, kind, id) {
     return r.status === 0 && exists(file) ? { file } : { error: firstLine(r.stderr) || "o edge-tts falhou" };
   }
   const dir = path.join(FV_HOME, "voices", id);
-  if (!readJson(path.join(dir, "profile.json"))) return { error: "voz nao encontrada" };
+  if (!readJson(path.join(dir, "profile.json"))) return { error: "voz não encontrada" };
   const file = path.join(dir, "preview-omni.mp3");
   if (exists(file)) return { file };
-  if (!voiceQuick().deps) return { error: "motor de voz nao instalado" };
+  if (!voiceQuick().deps) return { error: "motor de voz não instalado" };
   const tmp = path.join(FV_HOME, `tmp-preview-${id}`);
   fs.mkdirSync(tmp, { recursive: true });
   try {
     const jobs = path.join(tmp, "jobs.json");
-    writeJson(jobs, [{ id: "preview", text: PREVIEW_TEXT, expectSec: 0, dst: path.join(tmp, "clone.wav") }]);
+    writeJson(jobs, [{ id: "preview", group: "preview", text: PREVIEW_TEXT, say: PREVIEW_TEXT, dst: path.join(tmp, "clone.wav") }]);
     const r = await shAsync(voicePython(), [voiceScript(ctx), "speak", "--name", id, "--jobs", jobs], { env: voiceEnv(), timeout: 1_200_000 });
     if (r.status !== 0 || !exists(path.join(tmp, "clone.wav"))) return { error: firstLine(r.stderr) || "a voz clonada falhou" };
     const c = await ffmpeg(["-i", path.join(tmp, "clone.wav"), "-ar", "48000", "-c:a", "libmp3lame", "-b:a", "192k", file]);
@@ -1353,12 +1290,12 @@ async function buildPreview(ctx, kind, id) {
   }
 }
 
-/** Pagina unica no navegador: ouvir e escolher vozes prontas, as clonadas, ou gravar a propria voz. */
+/** Página única no navegador: ouvir e escolher vozes prontas, as clonadas, ou gravar a própria voz. */
 async function voiceStudio(ctx, opts = {}) {
   const http = await import("node:http");
   const dir = voiceScriptsDir(ctx);
   if (!dir) {
-    out("Arquivos do seletor de voz nao encontrados: atualize a skill (npx skills add morettto/feature-video).");
+    out("Arquivos do seletor de voz não encontrados: atualize a skill (npx skills add morettto/feature-video).");
     return 1;
   }
   const page = fs.readFileSync(path.join(dir, "voice_studio.html"));
@@ -1370,13 +1307,13 @@ async function voiceStudio(ctx, opts = {}) {
     fs.mkdirSync(FV_HOME, { recursive: true });
     fs.writeFileSync(setupLog, "");
     Object.assign(setup, { running: true, error: false });
-    out("[voz] preparando o motor de voz em segundo plano (so na 1a vez)...");
+    out("[voz] preparando o motor de voz em segundo plano (só na 1a vez)...");
     const fd = fs.openSync(setupLog, "a");
     const child = spawn(process.execPath, [path.join(HERE, "fv.mjs"), "voice", "setup", "--project", ctx.projectRoot], { stdio: ["ignore", fd, fd], windowsHide: true });
     child.on("exit", (code) => {
       setup.running = false;
       setup.error = code !== 0;
-      out(code === 0 ? "[voz] motor de voz pronto" : `[voz] a preparacao falhou (veja ${setupLog})`);
+      out(code === 0 ? "[voz] motor de voz pronto" : `[voz] a preparação falhou (veja ${setupLog})`);
     });
   };
   const tail = () => {
@@ -1406,13 +1343,17 @@ async function voiceStudio(ctx, opts = {}) {
           res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
           return res.end(page);
         }
+        if (req.method === "GET" && url.pathname === "/fonte.woff2") {
+          res.writeHead(200, { "content-type": "font/woff2" });
+          return res.end(fs.readFileSync(path.join(dir, "..", "assets", "hanken-grotesk.woff2")));
+        }
         if (req.method === "GET" && url.pathname === "/state") {
           const info = voiceQuick();
           return json(200, {
             current: currentVoice(),
             chosen: voiceChosen(),
             builtins: edgeVoices(),
-            clones: info.voices.map((v) => ({ id: v.name, label: v.name, desc: `Sua voz · ${v.speechSeconds}s de fala gravada` })),
+            clones: info.voices.map((v) => ({ id: v.name, label: v.name, desc: `Clonada de ${Math.round(v.speechSeconds)} segundos de fala` })),
             cloneReady: info.ready,
             setup: { running: setup.running, error: setup.error, tail: setup.running || setup.error ? tail() : "" },
             suggestName: opts.name ?? "",
@@ -1428,8 +1369,8 @@ async function voiceStudio(ctx, opts = {}) {
           const { kind, id } = JSON.parse(String(await readBody(req)) || "{}");
           if (kind === "builtin" && edgeVoices().some((v) => v.id === id)) chooseVoice({ voice: id, voiceClone: null });
           else if (kind === "clone" && exists(path.join(FV_HOME, "voices", slugName(id), "profile.json"))) chooseVoice({ voiceClone: slugName(id) });
-          else return json(400, { ok: false, error: "voz invalida" });
-          out(`[voz] voz dos videos: ${voiceLabel()}`);
+          else return json(400, { ok: false, error: "voz inválida" });
+          out(`[voz] voz dos vídeos: ${voiceLabel()}`);
           return json(200, { ok: true });
         }
         if (req.method === "POST" && url.pathname === "/prepare") {
@@ -1439,31 +1380,30 @@ async function voiceStudio(ctx, opts = {}) {
         if (req.method === "POST" && url.pathname === "/remove") {
           const { id } = JSON.parse(String(await readBody(req)) || "{}");
           const v = slugName(id);
-          if (!v || !exists(path.join(FV_HOME, "voices", v))) return json(400, { ok: false, error: "voz invalida" });
-          fs.rmSync(path.join(FV_HOME, "voices", v), { recursive: true, force: true });
-          if (fvConfig().voiceClone === v) setFvConfig({ voiceClone: null, voiceChosenAt: null });
-          out(`[voz] voz "${v}" removida`);
+          if (!v || !exists(path.join(FV_HOME, "voices", v))) return json(400, { ok: false, error: "voz inválida" });
+          deleteVoice(v);
+          out(`[voz] voz "${v}" removida, com as gravações dela`);
           return json(200, { ok: true });
         }
         if (req.method === "POST" && url.pathname === "/upload") {
           const voice = slugName(url.searchParams.get("name"));
-          if (!voice) return json(400, { ok: false, error: "nome invalido" });
-          if (url.searchParams.get("consent") !== "1") return json(400, { ok: false, error: "falta a autorizacao" });
-          if (!voiceQuick().ready) return json(409, { ok: false, error: "o motor de voz ainda nao esta pronto" });
+          if (!voice) return json(400, { ok: false, error: "nome inválido" });
+          if (url.searchParams.get("consent") !== "1") return json(400, { ok: false, error: "falta a autorização" });
+          if (!voiceQuick().ready) return json(409, { ok: false, error: "o motor de voz ainda não está pronto" });
           const body = await readBody(req);
           const recDir = path.join(FV_HOME, "recordings");
           fs.mkdirSync(recDir, { recursive: true });
           const file = path.join(recDir, `${voice}-${Date.now()}.wav`);
           fs.writeFileSync(file, body);
-          out(`[voz] gravacao recebida (${(body.length / 1024 / 1024).toFixed(1)} MB). Clonando...`);
-          const r = await shAsync(voicePython(), [voiceScript(ctx), "create", "--name", voice, "--audio", file, "--consent", CONSENT_TEXT, "--source", "gravacao no navegador"], {
+          out(`[voz] gravação recebida (${(body.length / 1024 / 1024).toFixed(1)} MB). Clonando...`);
+          const r = await shAsync(voicePython(), [voiceScript(ctx), "create", "--name", voice, "--audio", file, "--consent", CONSENT_TEXT, "--source", "gravação no navegador"], {
             env: voiceEnv(),
             timeout: 1_800_000,
           });
           for (const line of `${r.stdout}${r.stderr}`.split(/\r?\n/)) if (line.startsWith("[voz]")) out(line);
           if (r.status !== 0) return json(500, { ok: false, error: (`${r.stderr}`.match(/ERRO: (.*)/) ?? [])[1] ?? "a clonagem falhou; veja o terminal" });
           chooseVoice({ voiceClone: voice });
-          out(`[voz] pronto: os proximos videos saem com a voz "${voice}".`);
+          out(`[voz] pronto: os próximos vídeos saem com a voz "${voice}".`);
           return json(200, { ok: true, name: voice });
         }
         if (req.method === "POST" && url.pathname === "/done") {
@@ -1476,12 +1416,12 @@ async function voiceStudio(ctx, opts = {}) {
         json(500, { ok: false, error: String(err?.message ?? err) });
       } finally {
         clearTimeout(idle);
-        idle = setTimeout(() => server.close(() => resolve(0)), 30 * 60_000); // fecha sozinho apos 30 min parado
+        idle = setTimeout(() => server.close(() => resolve(0)), 30 * 60_000); // fecha sozinho após 30 min parado
       }
     });
     server.listen(Number(opts.port ?? 0), "127.0.0.1", () => {
       const url = `http://localhost:${server.address().port}/${opts.record ? "#gravar" : ""}`;
-      out("\n/feature-video :: voz dos videos");
+      out("\n/feature-video :: voz dos vídeos");
       out(`VOICE_URL: ${url}`);
       out("  Ouça e escolha uma voz pronta, ou grave a sua. Clique em \"Pronto\" para fechar (este comando termina junto).");
       if (!opts.noOpen) openBrowser(url);
@@ -1497,10 +1437,10 @@ function voiceStatus(opts = {}) {
     return 0;
   }
   out("\n/feature-video :: voz");
-  out(`  voz dos videos     : ${voiceChosen() ? voiceLabel(cur) : "AINDA NAO ESCOLHIDA"}`);
+  out(`  voz dos vídeos     : ${voiceChosen() ? voiceLabel(cur) : "AINDA NÃO ESCOLHIDA"}`);
   out(`  vozes prontas      : ${edgeVoices().map((v) => v.label.toLowerCase()).join(", ")}`);
   out(`  vozes clonadas     : ${info.voices.length ? info.voices.map((v) => v.name).join(", ") : "nenhuma"}`);
-  out(`  motor da voz       : ${info.ready ? `pronto (${info.engine === "omni" ? `fiel, OmniVoice${info.gpu ? " na GPU" : " na CPU"}` : "leve, Pocket TTS"})` : "nao instalado (instala sozinho na 1a vez)"}`);
+  out(`  motor da voz       : ${info.ready ? `pronto (${info.engine === "omni" ? `fiel, OmniVoice${info.gpu ? " na GPU" : " na CPU"}` : "leve, Pocket TTS"})` : "não instalado (instala sozinho na 1a vez)"}`);
   const hw = pickVoiceEngine();
   out(`  este computador    : ${hw.threads} threads, ${hw.ramGb} GB${hw.vram ? `, NVIDIA ${Math.round(hw.vram / 1024)} GB` : ""} -> motor ${hw.engine === "omni" ? "fiel (OmniVoice)" : "leve (Pocket TTS)"}`);
   return 0;
@@ -1537,22 +1477,22 @@ async function voiceCommand(ctx, rest, opts) {
         out(`Motor da voz: ${hw.engine}.`);
         return 0;
       }
-      if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true }); // dependencias do outro motor
+      if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true }); // dependências do outro motor
       return voiceSetup(ctx);
     }
     case "clone": {
       if (!voiceQuick().ready) {
-        out(`A voz clonada ainda nao esta pronta neste computador. Rode: node ${fvRef(ctx)} voice`);
+        out(`A voz clonada ainda não está pronta neste computador. Rode: node ${fvRef(ctx)} voice`);
         return 2;
       }
       if (!flag("--consent")) {
-        out(`Clonar voz exige consentimento. Confirme com o usuario que ${CONSENT_TEXT} e rode de novo com --consent.`);
+        out(`Clonar voz exige consentimento. Confirme com o usuário que ${CONSENT_TEXT} e rode de novo com --consent.`);
         return 5;
       }
       const files = args.map((f) => path.resolve(f));
       const missing = files.filter((f) => !exists(f));
       if (!files.length || missing.length) {
-        out(missing.length ? `Arquivo nao encontrado: ${missing.join(", ")}` : "Uso: voice clone <audio.(wav|mp3|m4a|ogg)> --name <nome> --consent");
+        out(missing.length ? `Arquivo não encontrado: ${missing.join(", ")}` : "Uso: voice clone <áudio.(wav|mp3|m4a|ogg)> --name <nome> --consent");
         return 1;
       }
       const name = slugName(opts.name ?? path.basename(files[0], path.extname(files[0])));
@@ -1566,7 +1506,7 @@ async function voiceCommand(ctx, rest, opts) {
       const code = voicePy(ctx, ["create", "--name", name, ...wavs.flatMap((f) => ["--audio", f]), "--consent", CONSENT_TEXT, "--source", `arquivo ${path.basename(files[0])}`]);
       if (code === 0) {
         chooseVoice({ voiceClone: name });
-        out(`\nPronto: os proximos videos saem com a voz "${name}".`);
+        out(`\nPronto: os próximos vídeos saem com a voz "${name}".`);
       }
       return code;
     }
@@ -1580,16 +1520,16 @@ async function voiceCommand(ctx, rest, opts) {
       const builtin = edgeVoices().find((v) => v.id.toLowerCase() === want || v.label.toLowerCase() === want);
       if (builtin) {
         chooseVoice({ voice: builtin.id, voiceClone: null });
-        out(`Voz dos videos: ${builtin.label} (${builtin.id}).`);
+        out(`Voz dos vídeos: ${builtin.label} (${builtin.id}).`);
         return 0;
       }
       const v = slugName(want);
       if (!exists(path.join(FV_HOME, "voices", v, "profile.json"))) {
-        out(`A voz "${want}" nao existe. Prontas: ${edgeVoices().map((x) => x.label.toLowerCase()).join(", ")}. Clonadas: ${voiceQuick().voices.map((x) => x.name).join(", ") || "nenhuma"}.`);
+        out(`A voz "${want}" não existe. Prontas: ${edgeVoices().map((x) => x.label.toLowerCase()).join(", ")}. Clonadas: ${voiceQuick().voices.map((x) => x.name).join(", ") || "nenhuma"}.`);
         return 1;
       }
       chooseVoice({ voiceClone: v });
-      out(`Voz dos videos: sua voz clonada "${v}".`);
+      out(`Voz dos vídeos: sua voz clonada "${v}".`);
       return 0;
     }
     case "test":
@@ -1598,31 +1538,30 @@ async function voiceCommand(ctx, rest, opts) {
       const cur = named ? { kind: "builtin", id: named.id } : args[0] ? { kind: "clone", id: slugName(args[0]) } : currentVoice();
       const p = await makePreview(ctx, cur.kind, cur.id);
       if (!p.file) {
-        out(`!! nao consegui gerar a amostra: ${p.error}`);
+        out(`!! não consegui gerar a amostra: ${p.error}`);
         return 1;
       }
       const dest = path.join(ctx.studioDir, "out", `voz-${cur.kind === "clone" ? cur.id : voiceLabel(cur).toLowerCase()}.mp3`);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(p.file, dest);
-      out(`Ouca a amostra: ${dest}`);
+      out(`Ouça a amostra: ${dest}`);
       return 0;
     }
     case "remove":
     case "delete": {
       const v = slugName(args[0]);
       if (!v || !exists(path.join(FV_HOME, "voices", v))) {
-        out(`A voz "${args[0] ?? ""}" nao existe.`);
+        out(`A voz "${args[0] ?? ""}" não existe.`);
         return 1;
       }
-      fs.rmSync(path.join(FV_HOME, "voices", v), { recursive: true, force: true });
-      if (fvConfig().voiceClone === v) setFvConfig({ voiceClone: null, voiceChosenAt: null });
-      out(`Voz "${v}" removida.`);
+      deleteVoice(v);
+      out(`Voz "${v}" removida, com as gravações dela.`);
       return 0;
     }
     default:
       out("Uso: voice            abre o seletor no navegador (ouvir, escolher, gravar a sua voz)");
       out("     voice use <antonio|francisca|nome-clonado>");
-      out("     voice status [--json] | test [voz] | clone <audio> --name <nome> --consent | remove <nome> | setup");
+      out("     voice status [--json] | test [voz] | clone <áudio> --name <nome> --consent | remove <nome> | setup");
       return 1;
   }
 }
@@ -1650,32 +1589,28 @@ async function main() {
     case "demo": {
       const demo = path.join(HERE, "demo_project.mjs");
       if (!exists(demo)) {
-        out("demo_project.mjs nao encontrado.");
+        out("demo_project.mjs não encontrado.");
         return 1;
       }
       const mod = await import(pathToFileURL(demo).href);
       return mod.createDemoProject(rest[0] ?? "feature-video-demo", path.dirname(HERE));
     }
     case "go": {
-      // Faz o que faltar, na ordem: setup -> voz escolhida -> video completo.
+      // Faz o que faltar, na ordem: setup -> voz escolhida -> vídeo completo.
       let status = summarize(collectChecks(ctx, { quick: true }));
       if (status !== "READY") {
         const code = await setup(ctx, opts);
-        if (code === 3) return code; // falta algo do sistema: o doctor ja disse o que pedir ao usuario
+        if (code === 3) return code; // falta algo do sistema: o doctor já disse o que pedir ao usuário
         status = summarize(collectChecks(ctx));
         if (status !== "READY") return code || 2;
       }
-      const fvs = path.join(ctx.studioDir, "scripts", "fv.mjs");
-      const hasStory = exists(path.join(ctx.studioDir, "tmp", "storyboard.json"));
-      const hasRec = exists(path.join(ctx.studioDir, "tmp", "record_feature.ts"));
-      if (!hasStory || !hasRec) {
-        out("\nESTUDIO PRONTO. Falta so o roteiro deste video:");
-        if (!hasStory) out("  - .feature-video-studio/tmp/storyboard.json   (cenas + narracao, ver references/storyboard-schema.md)");
-        if (!hasRec) out("  - .feature-video-studio/tmp/record_feature.ts (uma recordScene por criterio, ver SKILL.md)");
-        out(`Depois: node ${path.relative(ctx.projectRoot, fvs) || fvs} run all`);
+      if (!exists(scriptPath(ctx))) {
+        out("\nESTUDIO PRONTO. Falta o roteiro deste vídeo: .feature-video-studio/tmp/roteiro.ts (formato em references/roteiro.md, na pasta da skill).");
+        if (exists(path.join(ctx.studioDir, "tmp", "storyboard.json"))) out("Há um roteiro da versão 4 em tmp/storyboard.json: aproveite o conteúdo e escreva no formato novo.");
+        out(`Depois: node ${fvRef(ctx)} run all`);
         return 0;
       }
-      return await run(ctx, "all", opts.passthrough, opts);
+      return await runLocked(ctx, "all", [], opts);
     }
     case "voice":
     case "voz":
@@ -1686,15 +1621,17 @@ async function main() {
       return 0;
     }
     default:
-      out("/feature-video - video narrado que comprova os criterios de aceite\n");
-      out("  go                 faz tudo: prepara o ambiente e gera o video");
-      out("  doctor             diagnostico e proximo passo");
-      out("  setup              instala/atualiza o estudio do projeto");
-      out("  run all            gera o video (narracao + gravacao em paralelo, prints, sync, render)");
-      out("  run <etapa>        tts | record | prints | sync | render | typecheck | test | smoke | clean");
-      out("  voice              voz dos videos: (abre o estudio) | record | use <nome> | status | clone <audio> | test | remove");
+      out("/feature-video - vídeo narrado que comprova os critérios de aceite\n");
+      out("  go                 prepara o ambiente e, com o roteiro escrito, gera o vídeo");
+      out("  run all            gera o vídeo (só o que mudou é refeito)");
+      out("  run check          confere o roteiro em segundos");
+      out("  run look [url] [o que clicar...]   anda pelo app e lista o que há em cada tela, para escrever o roteiro");
+      out("  run login [url]    abre o navegador para entrar no sistema (SSO, segundo fator)");
+      out("  run <etapa>        tts | record | sync | render | evidence | clean");
+      out("  voice              voz dos vídeos: (abre o estúdio) | record | use <nome> | status | clone <áudio> | test | remove");
+      out("  doctor | setup     diagnóstico; instala ou atualiza o estúdio do projeto");
       out("  demo <pasta>       cria um projeto de exemplo para experimentar");
-      out("\nOpcoes: --project <pasta>");
+      out("\nOpções: --project <pasta>");
       return cmd ? 1 : 0;
   }
 }

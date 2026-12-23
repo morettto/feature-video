@@ -1,5 +1,57 @@
 # Changelog
 
+## 5.0.0
+
+Reescrita a partir de um vídeo real de 12 minutos que saiu com defeito. A fala parava no meio das frases e errava números. O título da abertura saiu cortado, e o nome do critério não era lido. As telas abriam sem passar pelo menu, e a voz citava dados que não estavam na tela. Agora cada um desses defeitos impede o vídeo de sair.
+
+As duas versões foram medidas na mesma noite, com o computador livre: mesmo app, mesmos 5 critérios, mesma duração de vídeo (3:48), voz pronta, do zero, em um Ryzen 9 de 24 threads com 16 GB.
+
+| | 4.0.0 | 5.0.0 |
+|---|---|---|
+| Tempo total | 1:38 | 1:14 |
+| Uso médio do processador | 44% | 36% |
+| Menor memória livre durante a geração | 59 MB | 1.338 MB |
+| Tamanho do MP4 | 21,8 MB | 12 MB |
+
+**O que o vídeo garante**
+
+- **A frase é conferida contra a tela.** Cada número, nome, quantidade e texto entre aspas precisa estar escrito na tela gravada durante aquele passo. Se não estiver, a geração para e diz qual frase corrigir.
+- **O caminho aparece.** Todo critério começa na página inicial e chega à tela pelo menu. `page.goto()` e cliques fora das ações da skill são recusados.
+- **O critério é lido em voz alta.** A voz diz "Critério 1:" com o nome e depois explica o que vai ser validado.
+- **O clique segue a fala.** O mouse espera no alvo e clica quando a voz diz o nome dele. A frase que não diz o nome é recusada.
+- **Todo critério termina com a prova.** O resultado fica destacado, e o que "sumiu" é procurado na página inteira, inclusive na parte que só aparece rolando.
+- **Nenhum texto sai cortado.** Um título, um nome ou uma legenda que não cabe é recusado antes da montagem.
+
+**Voz**
+
+- **Fala sem travar.** Cada frase é gerada inteira, e o vídeo não passa de 2 segundos sem fala.
+- **Números por extenso para qualquer voz.** Valores em real, dólar e euro, negativos, datas, horas, prazos, parcelas ("3/12"), versões, medidas, CPF, códigos, e-mails e endereços chegam prontos à voz, com a concordância certa ("duas empresas"). Na voz clonada, um número diferente do roteiro reprova a fala, e um número dito com uma pausa no meio também: a pausa é medida no som, porque a transcrição escreve "468" mesmo quando a voz para no meio dele.
+- **Voz clonada sem placa de vídeo.** O motor leve engolia ou trocava a primeira palavra, e 15 de 40 frases precisavam ser refeitas. Agora cada frase continua outra já falada e conferida, e são 3 de 40. As frases são geradas duas ou três por vez, enquanto o Whisper confere as anteriores. Preparar uma voz pedia 5 GB de memória e agora pede 1 GB.
+- **Ritmo de apresentação.** A voz clonada que fala depressa demais é desacelerada, sem mudar o tom.
+- **Página de voz refeita.** Ela ouve, escolhe, grava, remove e mostra o que está acontecendo durante a preparação.
+
+**Uso**
+
+- **Um arquivo só.** O agente escreve `tmp/roteiro.ts`, com a frase, a ação e a prova de cada passo. O storyboard e o script de gravação deixaram de existir.
+- **`run look` anda pelo sistema** e lista os nomes que existem em cada tela, antes de o roteiro ser escrito.
+- **`run login` abre uma janela** para a pessoa entrar com SSO ou segundo fator. A sessão fica só naquele computador.
+- **Mais situações cobertas:** janela de confirmação do navegador, aba nova, `iframe`, download, PDF aberto no navegador, envio de arquivo, campo com máscara, data com calendário, processo demorado, dois usuários e estado que dura um instante, como "Enviando...".
+- **`auditoria/`:** uma folha por critério, com um quadro de cada passo, para conferir o vídeo em um minuto.
+- **Rede de empresa:** proxy, certificado próprio, espelhos internos e uso do Edge ou do Chrome quando o download do navegador é bloqueado.
+- **Montagem mais leve.** O FFmpeg abria uma tarefa por núcleo para cada filtro e cada entrada. Com o limite, montar dois capítulos ao mesmo tempo passou de 88 para 52 segundos de processador e ficou 13% mais rápido.
+- **Memória dividida.** A gravação deixa livre a memória que a voz clonada vai usar e abre menos navegadores. Se as duas não couberem juntas, a voz espera a gravação.
+- **Dados mudados por uma geração anterior.** Quando um critério falha porque já rodou antes e mudou o sistema, a mensagem diz isso e pede para desfazer a mudança no roteiro.
+- **Servidor do Vite livre depois do vídeo.** A skill apagava e recriava pastas dentro do projeto. No Windows, isso deixava o servidor de desenvolvimento do Vite em laço, com dois núcleos ocupados até alguém o reiniciar. Agora as pastas são esvaziadas, e o servidor volta a ficar parado.
+- **Erro da skill separado de erro do roteiro.** Uma falha interna é repetida uma vez, sozinha, e a mensagem diz que o roteiro não é a causa.
+
+**Visual**
+
+- Abertura com antes, agora e objetivo. Cartão com o número, o nome e o motivo de cada critério. Uma faixa à direita mostra o tempo todo qual critério está em prova, a data e a versão do código.
+- Uma linha embaixo da legenda mostra o endereço da página, o passo e a tecla apertada. Ela também diz quanto durou a espera que o vídeo encurtou e avisa quando a janela do navegador em cena é uma reprodução.
+- O sistema aparece em 1600x900 e ocupa a maior parte do quadro. O vídeo usa a cor da empresa, se o roteiro trouxer `brand`.
+
+**Ao atualizar:** o roteiro da 4.0.0 não serve na 5.0.0. Peça o vídeo de novo, e o agente escreve o roteiro no formato novo. O estúdio do projeto é atualizado sozinho no primeiro comando. Os vídeos agora ficam em `out/<feature>/`, e os antigos continuam onde estavam. As vozes gravadas continuam valendo.
+
 ## 4.0.0
 
 O vídeo de 4 minutos podia levar horas em PC sem FFmpeg instalado: a versão anterior caía em silêncio no Remotion e, a cada correção, regravava tudo. Agora existe um só motor, com FFmpeg incluído.

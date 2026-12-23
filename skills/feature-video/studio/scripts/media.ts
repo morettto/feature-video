@@ -1,24 +1,53 @@
 /**
- * media.ts - o FFmpeg da skill. O fv.mjs instala um FFmpeg completo no estudio (pacote imageio-ffmpeg) e passa
- * o caminho em FV_FFMPEG; ninguem precisa ter FFmpeg no sistema.
+ * media.ts - o FFmpeg da skill. O fv.mjs instala um FFmpeg completo no estúdio (pacote imageio-ffmpeg) e passa
+ * o caminho em FV_FFMPEG; ninguém precisa ter FFmpeg no sistema.
  */
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 export const FFMPEG = process.env.FV_FFMPEG || "ffmpeg";
+export const AUDIO_HZ = 48000;
+
+/** Erro que ninguém previu é da skill, não do roteiro. O fv.mjs reconhece este código e repete a etapa uma vez. */
+const INTERNAL = 70;
+process.on("uncaughtException", (e) => {
+  console.error(`ERRO INTERNO da skill (não é do roteiro): ${e instanceof Error ? e.stack : e}`);
+  process.exit(INTERNAL);
+});
+
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Roda o FFmpeg e devolve quantos quadros de video ele escreveu. `onData` recebe a saida padrao (pipe:1).
+ * Deixa a pasta vazia sem apagar a própria pasta. O estúdio fica dentro do projeto, e o servidor do Vite vigia
+ * tudo o que há nele: uma pasta apagada e recriada na mesma hora o deixa em laço no Windows, com mais de dois
+ * núcleos ocupados até alguém o reiniciar.
+ */
+export function emptyDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+}
+
+/**
+ * Sozinho, o FFmpeg abre uma tarefa por núcleo do computador em cada filtro e em cada arquivo lido. Num Ryzen de 24
+ * threads, isso gastava 70% mais processador na montagem e três vezes mais nas provas, e ainda demorava mais.
+ */
+const FEW_THREADS = ["-filter_threads", "1", "-filter_complex_threads", "1"];
+
+/**
+ * Roda o FFmpeg e devolve quantos quadros de vídeo ele escreveu. `onData` recebe a saída padrão (pipe:1).
  */
 export function ffmpeg(args: string[], onData?: (chunk: Buffer) => void): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(FFMPEG, ["-nostdin", "-hide_banner", "-v", "error", "-stats", "-y", ...args], {
+    const child = spawn(FFMPEG, ["-nostdin", "-hide_banner", "-v", "error", "-stats", "-y", ...FEW_THREADS, ...args], {
       windowsHide: true,
       stdio: ["ignore", onData ? "pipe" : "ignore", "pipe"],
     });
     let err = "";
     child.stderr!.on("data", (d) => (err = (err + d).slice(-8000)));
     if (onData) child.stdout!.on("data", onData);
-    child.on("error", (e) => reject(new Error(`nao consegui rodar o FFmpeg (${e.message}). Rode: node scripts/fv.mjs setup`)));
+    child.on("error", (e) => reject(new Error(`não consegui rodar o FFmpeg (${e.message}). Rode: node scripts/fv.mjs setup`)));
     child.on("close", (code) => {
       const frames = [...err.matchAll(/frame=\s*(\d+)/g)].pop();
       if (code === 0) return resolve(frames ? Number(frames[1]) : 0);
@@ -28,15 +57,19 @@ export function ffmpeg(args: string[], onData?: (chunk: Buffer) => void): Promis
   });
 }
 
-/** Audio decodificado em mono 16 bits. O tamanho dele e a duracao exata (o cabecalho do MP3 e so estimativa). */
-export async function decodePcm(file: string, sampleRate: number): Promise<Int16Array> {
+/** Áudio decodificado em mono 16 bits. O tamanho dele é a duração exata (o cabeçalho do MP3 é só estimativa). */
+export async function decodePcm(file: string, sampleRate: number, tempo = 1): Promise<Int16Array> {
   const chunks: Buffer[] = [];
-  await ffmpeg(["-i", file, "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "pipe:1"], (c) => chunks.push(c));
+  await ffmpeg(["-i", file, ...(tempo === 1 ? [] : ["-af", `atempo=${tempo.toFixed(3)}`]), "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "pipe:1"], (c) => chunks.push(c));
   const buf = Buffer.concat(chunks);
   return new Int16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + (buf.length & ~1)));
 }
 
-/** No maximo `n` tarefas ao mesmo tempo. */
+/** a+b+c... em árvore: o FFmpeg recusa expressão com mais de ~100 níveis, e a soma em fila gasta um por termo. */
+export const sumExpr = (terms: string[]): string =>
+  terms.length <= 2 ? terms.join("+") || "0" : `(${sumExpr(terms.slice(0, terms.length >> 1))})+(${sumExpr(terms.slice(terms.length >> 1))})`;
+
+/** No máximo `n` tarefas ao mesmo tempo. */
 export function limiter(n: number): <T>(task: () => Promise<T>) => Promise<T> {
   let running = 0;
   const waiting: (() => void)[] = [];
@@ -51,4 +84,18 @@ export function limiter(n: number): <T>(task: () => Promise<T>) => Promise<T> {
       else running--;
     }
   };
+}
+
+/**
+ * Quantos processos pesados rodam juntos sem tomar conta do computador: no máximo 60% dos núcleos e metade da
+ * memória livre (FV_FREE_MB, já sem a parte que a voz clonada vai usar). FV_WORKERS força um número.
+ * Montagem para em 2: codificar 1080p é limitado pela memória. Num Ryzen de 24 threads, 1 por vez faz 141 quadros por
+ * segundo, 2 fazem 228 e 3 fazem 212. Com 8 threads, 2 juntas só rendem 10% mais que 1 e gastam o dobro.
+ */
+export function workersFor(what: "navegador" | "montagem", jobs: number): number {
+  const need = { navegador: { cores: 2.5, mb: 450, max: 4 }, montagem: { cores: 3, mb: 500, max: 2 } }[what];
+  const cores = os.availableParallelism() * 0.6;
+  const freeMb = Number(process.env.FV_FREE_MB ?? (process.availableMemory?.() ?? os.freemem()) / 2 ** 20);
+  const fit = Number(process.env.FV_WORKERS) || Math.min(need.max, cores / need.cores, freeMb / 2 / need.mb);
+  return Math.max(1, Math.min(jobs, Math.floor(fit)));
 }

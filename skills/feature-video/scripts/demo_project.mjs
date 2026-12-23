@@ -2,10 +2,10 @@
  * demo_project.mjs - cria um projeto de exemplo para experimentar o /feature-video.
  * Uso: node fv.mjs demo <pasta>
  *
- * Gera uma loja "Loja Exemplo" (servidor Node sem dependencias) com historico git:
- *   main                          -> pagina de newsletter simples
- *   feature/newsletter-validacao  -> validacao de e-mail, campo condicional e envio com loader
- * e um FEATURE.md com os criterios de aceite.
+ * Gera uma loja "Loja Exemplo" (servidor Node sem dependências) com histórico git:
+ *   main                          -> página de newsletter simples
+ *   feature/newsletter-validacao  -> validação de e-mail, campo condicional e envio com espera
+ * e um FEATURE.md com os critérios de aceite.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -134,12 +134,12 @@ isCompany.addEventListener("change", () => companyField.classList.toggle("show",
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   success.classList.remove("show");
-  // CA-01: validacao de e-mail
+  // CA-01: validação de e-mail
   const valid = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email.value.trim());
   emailError.classList.toggle("show", !valid);
   email.classList.toggle("invalid", !valid);
   if (!valid) return;
-  // CA-03: envio assincrono com carregamento e confirmacao
+  // CA-03: envio assíncrono com carregamento e confirmação
   submit.disabled = true;
   submit.innerHTML = '<span class="spinner" aria-hidden="true"></span> Enviando...';
   setTimeout(() => {
@@ -187,7 +187,7 @@ function git(root, args) {
 
 // Copia a skill para dentro do projeto de exemplo, no mesmo caminho relativo em que ela foi
 // instalada no projeto atual (.claude/skills/..., .agents/skills/...). Assim o agente aberto na
-// pasta do exemplo encontra /feature-video. Instalacao global (~/.claude/skills) nao precisa de copia.
+// pasta do exemplo encontra /feature-video. Instalação global (~/.claude/skills) não precisa de cópia.
 function copySkillInto(root, skillDir) {
   if (!skillDir) return null;
   const rel = path.relative(process.cwd(), skillDir);
@@ -200,7 +200,7 @@ function copySkillInto(root, skillDir) {
 export function createDemoProject(destArg, skillDir) {
   const root = path.resolve(destArg);
   if (fs.existsSync(root) && fs.readdirSync(root).length > 0) {
-    console.log(`A pasta ${root} ja existe e nao esta vazia. Escolha outra pasta.`);
+    console.log(`A pasta ${root} já existe e não está vazia. Escolha outra pasta.`);
     return 1;
   }
   fs.mkdirSync(root, { recursive: true });
@@ -217,7 +217,7 @@ export function createDemoProject(destArg, skillDir) {
   if (hasGit) {
     git(root, ["init", "-q"]);
     git(root, ["add", "-A"]);
-    git(root, ["commit", "-q", "-m", "Loja Exemplo: pagina de newsletter"]);
+    git(root, ["commit", "-q", "-m", "Loja Exemplo: página de newsletter"]);
     git(root, ["checkout", "-q", "-b", "feature/newsletter-validacao"]);
   }
   write(root, "public/index.html", HTML_FEATURE);
@@ -228,11 +228,11 @@ export function createDemoProject(destArg, skillDir) {
     git(root, ["commit", "-q", "-m", "Newsletter: valida e-mail, campo de empresa e envio com carregamento"]);
   }
 
-  console.log(`\nProjeto de exemplo criado em ${root}${hasGit ? " (branch feature/newsletter-validacao, base main)" : " (git nao encontrado: sem historico)"}`);
+  console.log(`\nProjeto de exemplo criado em ${root}${hasGit ? " (branch feature/newsletter-validacao, base main)" : " (git não encontrado: sem histórico)"}`);
   if (skillRoot) console.log(`Skill copiada para ${path.join(root, path.relative(process.cwd(), skillDir))}`);
   console.log("\nPara experimentar:");
   console.log(`  cd "${root}"`);
   console.log("  npm run dev            (deixe rodando: http://localhost:4173)");
-  console.log("  No agente:  /feature-video crie o video da feature de newsletter mostrando todos os criterios de aceite do FEATURE.md");
+  console.log("  No agente:  /feature-video crie o vídeo da feature de newsletter mostrando todos os critérios de aceite do FEATURE.md");
   return 0;
 }

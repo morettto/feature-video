@@ -3,21 +3,22 @@
 """
 voice_clone.py - voz clonada local, gratuita e sem login para o /feature-video.
 
-Dois motores, escolhidos pelo hardware (fv.mjs decide; FV_VOICE_ENGINE forca):
-  omni    OmniVoice: GPU NVIDIA ou CPU forte. Voz praticamente igual a real.
-  pocket  Pocket TTS ONNX int8: qualquer notebook (2 nucleos, 0,5 GB de RAM). Timbre parecido.
-Nos dois, cada cena e conferida pelo Whisper e as legendas usam os tempos medidos na fala final.
+Dois motores, escolhidos pelo hardware (fv.mjs decide; FV_VOICE_ENGINE força):
+  omni    OmniVoice: GPU NVIDIA ou CPU forte. Voz praticamente igual à real.
+  pocket  Pocket TTS ONNX int8: qualquer notebook (2,3 GB de memória enquanto fala). Timbre parecido.
+Nos dois, cada frase é conferida pelo Whisper e os cliques do vídeo usam os tempos medidos na fala final.
 
 Motor omni: OmniVoice (k2-fsa, Apache-2.0, 0,6B). No benchmark Higgs-Multilingual (protocolo
-Seed-TTS-Eval) e o modelo aberto com maior similaridade de voz no conjunto geral e erro de
-palavras mais baixo em portugues. Medido aqui contra a voz real do usuario (verificador
+Seed-TTS-Eval) é o modelo aberto com maior similaridade de voz no conjunto geral e erro de
+palavras mais baixo em português. Medido aqui contra a voz real do usuário (verificador
 WavLM-large do Seed-TTS-Eval): 95% do teto real x real, 0% de palavras erradas.
 
 Garantias:
-  - mesma voz em todo video: referencia (5 a 10 s de fala, com a transcricao exata) fixada
-    UMA vez em voices/<nome>/prompt.*; semente fixa por cena;
-  - fala conferida: cada cena e transcrita pelo Whisper large-v3-turbo e comparada letra a
-    letra (com acentos) com o roteiro; se divergir, a cena e refeita com outra semente;
+  - mesma voz em todo vídeo: referência (5 a 10 s de fala, com a transcrição exata) fixada
+    UMA vez em voices/<nome>/prompt.*; semente fixa;
+  - fala conferida frase a frase: o Whisper large-v3-turbo transcreve, os números são comparados pelo valor e as
+    palavras letra a letra. Só a frase reprovada e refeita. Se nenhuma tentativa sair certa, o comando FALHA:
+    fala errada nunca vai para o vídeo (as pausas são acertadas depois, em sync.ts, para todas as vozes);
   - nunca troca de motor nem de voz.
 
   python voice_clone.py check
@@ -33,12 +34,17 @@ import json
 import os
 import re
 import sys
+import threading
 import time
-import unicodedata
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from speech_text import align, errors, fold  # noqa: E402
 
 if sys.platform == "win32":  # WMI lenta em alguns Windows trava platform.machine() (e o import do torch) por ~80s
     import platform as _platform
@@ -94,22 +100,35 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MIN_REF_SEC = 8.0
 GOOD_REF_SEC = 20.0
 SEED = 20260101
-NUM_STEP = 16  # teto de passos (fidelidade de referencia)
-# Passos por tentativa: comeca mais rapido (10) e sobe se a conferencia reprovar.
-# A conferencia por Whisper garante o mesmo texto; 10 passos ja passa na maioria dos trechos.
+# Passos por tentativa: começa mais rápido (10) e sobe se a conferência reprovar.
+# A conferência por Whisper garante o mesmo texto; 10 passos já passa na maioria dos trechos.
 STEP_SCHEDULE = (10, 14, 16)
-MAX_CER = 0.04  # tolerancia da conferencia (com acentos); acima disso a cena e refeita
-TRIES = 3
-SPEED = 0.95  # um pouco mais calmo que a gravacao de referencia: quem assiste acompanha a tela junto
+TRIES = 4
+UNIT_CHARS = 190  # frases faladas juntas (~13 s): gerar 13 s custa quase o mesmo que gerar 3 s
+# O motor leve só aproveita um núcleo por frase: rende mais falar algumas ao mesmo tempo do que dar mais núcleos a uma.
+SPEAKERS = max(1, min(3, (os.cpu_count() or 4) // 4))
+SPEED = 0.95  # um pouco mais calmo que a gravação de referência: quem assiste acompanha a tela junto
 
 
 def log(msg: str) -> None:
     print(f"[voz] {msg}", flush=True)
 
 
+def leave(code: int) -> None:
+    """Termina o processo na hora. No encerramento normal, e às vezes também no os._exit, o Windows chama a limpeza das
+    bibliotecas da placa de vídeo, e elas caem (0xc0000409) com tudo já pronto: o comando parecia ter falhado."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.TerminateProcess(ctypes.c_void_p(-1), code)  # -1: este processo
+    os._exit(code)
+
+
 def fail(msg: str, code: int = 1) -> None:
     print(f"[voz] ERRO: {msg}", file=sys.stderr, flush=True)
-    sys.exit(code)
+    leave(code)
 
 
 def low_priority() -> None:
@@ -118,7 +137,7 @@ def low_priority() -> None:
         if sys.platform == "win32":
             import ctypes
 
-            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)  # -1: este processo; BELOW_NORMAL
         else:
             os.nice(10)
     except Exception:
@@ -163,7 +182,7 @@ def fetch_pocket(endpoint: str) -> None:
     if (POCKET_DIR / ".ok").is_file():
         return
     POCKET_DIR.mkdir(parents=True, exist_ok=True)
-    log("baixando o modelo de voz leve (Pocket TTS, ~165 MB), so na primeira vez, sem login...")
+    log("baixando o modelo de voz leve (Pocket TTS, ~165 MB), só na primeira vez, sem login...")
     for name, digest in POCKET_FILES.items():
         dest = POCKET_DIR / name
         if dest.is_file() and sha256(dest) == digest:
@@ -187,7 +206,7 @@ def fetch_pocket(endpoint: str) -> None:
                 err = exc
                 time.sleep(2 * (attempt + 1))
         if err is not None:
-            fail(f"nao consegui baixar {name} ({err}). Sem acesso ao huggingface.co? Defina HF_ENDPOINT para um espelho.")
+            fail(f"não consegui baixar {name} ({err}). Sem acesso ao huggingface.co? Defina HF_ENDPOINT para um espelho.")
     (POCKET_DIR / ".ok").write_text(POCKET_REV, encoding="utf-8")
 
 
@@ -197,17 +216,17 @@ def cmd_fetch() -> int:
     endpoint = os.environ.get("HF_ENDPOINT") or None
     if ENGINE == "pocket":
         fetch_pocket((endpoint or "https://huggingface.co").rstrip("/"))
-    todo = [(ASR_REPO, ASR_REV, ASR_DIR, "conferencia da fala (Whisper turbo, ~1,6 GB)")]
+    todo = [(ASR_REPO, ASR_REV, ASR_DIR, "conferência da fala (Whisper turbo, ~1,6 GB)")]
     if ENGINE == "omni":
         todo.insert(0, (TTS_REPO, TTS_REV, TTS_DIR, "voz (OmniVoice, ~3,3 GB)"))
     for repo, rev, dest, label in todo:
         if (dest / ".ok").is_file():
             continue
-        log(f"baixando o modelo de {label}, so na primeira vez, sem login...")
+        log(f"baixando o modelo de {label}, só na primeira vez, sem login...")
         err: Exception | None = None
         for attempt in range(3):
             try:
-                # local_dir: copia real (no Windows o cache com links simbolicos exige admin); revisao fixa
+                # local_dir: cópia real (no Windows o cache com links simbólicos exige admin); revisão fixa
                 snapshot_download(repo, revision=rev, local_dir=str(dest), endpoint=endpoint)
                 err = None
                 break
@@ -215,19 +234,19 @@ def cmd_fetch() -> int:
                 err = exc
                 time.sleep(3 * (attempt + 1))
         if err is not None:
-            fail(f"nao consegui baixar {repo} ({err}). Sem acesso ao huggingface.co? Defina HF_ENDPOINT para um espelho.")
+            fail(f"não consegui baixar {repo} ({err}). Sem acesso ao huggingface.co? Defina HF_ENDPOINT para um espelho.")
         (dest / ".ok").write_text(rev, encoding="utf-8")
     log("modelos de voz prontos")
     return 0
 
 
 def _generate_iterative_unpadded(self: Any, task: Any, gen_config: Any) -> list:
-    """Mesmo laco do OmniVoice 0.2.1 (_generate_iterative), sem o acolchoamento do CFG.
+    """Mesmo laço do OmniVoice 0.2.1 (_generate_iterative), sem o acolchoamento do CFG.
 
-    O original junta, num lote so, a passagem condicionada (texto + referencia + alvo, ~420 tokens)
-    e a sem condicao (so o alvo, ~150 tokens) ACOLCHOADA ate o tamanho da primeira: ~2/3 dessa
-    metade era conta jogada fora a cada passo. Aqui cada uma roda no proprio tamanho. As posicoes,
-    as mascaras e a ordem de sorteio sao as mesmas, entao o resultado e o mesmo com menos conta."""
+    O original junta, num lote só, a passagem condicionada (texto + referência + alvo, ~420 tokens)
+    e a sem condição (só o alvo, ~150 tokens) ACOLCHOADA até o tamanho da primeira: ~2/3 dessa
+    metade era conta jogada fora a cada passo. Aqui cada uma roda no próprio tamanho. As posições,
+    as máscaras e a ordem de sorteio são as mesmas, então o resultado é o mesmo com menos conta."""
     import math
 
     import torch
@@ -279,9 +298,14 @@ _asr = None
 
 
 def offline() -> None:
-    """Modelos ja estao no disco: nada de rede depois do download (privacidade e robustez)."""
+    """Modelos já estão no disco: nada de rede depois do download. Precisa valer ANTES de importar as bibliotecas de voz:
+    na importação elas consultam o huggingface.co (~18 s a mais por vídeo, e erro em rede que bloqueia o site)."""
+    import logging
+
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    os.environ["TQDM_DISABLE"] = "1"  # nada para baixar: as barras só sujam a saída
+    logging.getLogger("kernels").setLevel(logging.ERROR)
 
 
 def tts() -> Any:
@@ -290,27 +314,26 @@ def tts() -> Any:
         from pocket_onnx import PocketOnnx
 
         if not ready():
-            fail("modelos de voz nao baixados. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
-        _tts = PocketOnnx(POCKET_DIR, temperature=0.3, threads=max(2, min(4, (os.cpu_count() or 4) // 2)))
+            fail("modelos de voz não baixados. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
+        _tts = PocketOnnx(POCKET_DIR)
     if _tts is None:
         import torch
         from omnivoice import OmniVoice
 
         if not ready():
-            fail("modelos de voz nao baixados. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
-        offline()
+            fail("modelos de voz não baixados. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
         dev = device()
         if dev == "cpu":
-            torch.set_num_threads(max(2, (os.cpu_count() or 4) // 2))  # ~nucleos fisicos
-        # use_kernels=False: sem baixar "kernels" (codigo remoto) do Hub em tempo de execucao
+            torch.set_num_threads(max(2, (os.cpu_count() or 4) // 2))  # ~núcleos físicos
+        # use_kernels=False: sem baixar "kernels" (código remoto) do Hub em tempo de execução
         dtype = torch.float32
         if dev == "mps":
             dtype = torch.float16
         elif dev == "cuda" and torch.cuda.get_device_properties(0).total_memory < 5.5 * 1024**3:
             dtype = torch.float16  # placa pequena: fp16 para caber (fp32 usa ~4 GB)
-        # fp32 na GPU de proposito: nas GTX 16xx o fp16 foi 5,6x MAIS LENTO (medido: 30 s x 5,4 s por cena)
+        # fp32 na GPU de propósito: nas GTX 16xx o fp16 foi 5,6x MAIS LENTO (medido: 30 s x 5,4 s por cena)
         _tts = OmniVoice.from_pretrained(str(TTS_DIR), device_map=dev, dtype=dtype, use_kernels=False)
-        # mesmo audio do laco original (medido: identico com a mesma semente), 1,6x mais rapido na CPU
+        # mesmo áudio do laço original (medido: idêntico com a mesma semente), 1,6x mais rápido na CPU
         from omnivoice.models.omnivoice import OmniVoice as _OV
 
         _OV._generate_iterative = _generate_iterative_unpadded
@@ -318,7 +341,7 @@ def tts() -> Any:
 
 
 def _enable_nvidia_dlls() -> None:
-    """No Windows, as DLLs do CUDA vem dos pacotes nvidia-* e precisam entrar no caminho de busca."""
+    """No Windows, as DLLs do CUDA vêm dos pacotes nvidia-* e precisam entrar no caminho de busca."""
     try:
         import importlib.util
 
@@ -341,15 +364,14 @@ def asr() -> Any:
     if _asr is None:
         from faster_whisper import WhisperModel
 
-        offline()
-        # GPU (se houver e as bibliotecas CUDA do faster-whisper estiverem presentes) e ~3x mais rapido no int8.
+        # GPU (se houver e as bibliotecas CUDA do faster-whisper estiverem presentes): ~3x mais rápido no int8.
         if ENGINE == "omni" and os.environ.get("FV_WHISPER_DEVICE", "auto") != "cpu":
             try:
                 if device() == "cuda":
                     _enable_nvidia_dlls()
                     _asr = WhisperModel(str(ASR_DIR), device="cuda", compute_type="int8_float16", cpu_threads=12)
             except Exception as exc:
-                log(f"Whisper na GPU indisponivel ({type(exc).__name__}); usando CPU")
+                log(f"Whisper na GPU indisponível ({type(exc).__name__}); usando CPU")
                 _asr = None
         if _asr is None:
             _asr = WhisperModel(str(ASR_DIR), device="cpu", compute_type="int8", cpu_threads=max(2, (os.cpu_count() or 4) // 2))
@@ -357,7 +379,7 @@ def asr() -> Any:
 
 
 # --------------------------------------------------------------------------- #
-# audio e texto                                                               #
+# áudio e texto                                                               #
 # --------------------------------------------------------------------------- #
 
 def read_wav(path: Path, sr: int = SR) -> Any:
@@ -396,134 +418,28 @@ def speech_bounds(a: Any, sr: int) -> tuple[float, float]:
     return idx[0] * hop / sr, (idx[-1] + 1) * hop / sr
 
 
-_UN = "zero um dois três quatro cinco seis sete oito nove dez onze doze treze catorze quinze dezesseis dezessete dezoito dezenove".split()
-_DEZ = "_ _ vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split()
-_CEM = "_ cento duzentos trezentos quatrocentos quinhentos seiscentos setecentos oitocentos novecentos".split()
-_MES = "_ janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split()
-_ORD = "_ primeiro segundo terceiro quarto quinto sexto sétimo oitavo nono décimo".split()
+def number_pause(a: Any, sr: int, heard: list[Any]) -> float:
+    """A maior pausa, em segundos, no meio de um número. O reconhecedor escreve "468" até quando a voz diz "quatrocentos e
+    sessenta... e oito": quem mostra a quebra é o som. Código lido em grupos (CPF, protocolo) tem pausa de propósito."""
+    import numpy as np
 
-
-def num_pt(n: int, fem: bool = False) -> str:
-    """Numero por extenso (0 a 999 999 999)."""
-    if n >= 1_000_000:
-        head = "um milhão" if n // 1_000_000 == 1 else num_pt(n // 1_000_000) + " milhões"
-        rest = n % 1_000_000
-        return head + ("" if not rest else (" e " if rest <= 100 or rest % 100 == 0 else " ") + num_pt(rest, fem))
-    if n >= 1000:
-        head = "mil" if n // 1000 == 1 else num_pt(n // 1000, fem) + " mil"
-        rest = n % 1000
-        return head + ("" if not rest else (" e " if rest <= 100 or rest % 100 == 0 else " ") + num_pt(rest, fem))
-    if n >= 100:
-        head = "cem" if n == 100 else _CEM[n // 100]
-        if fem and n >= 200:
-            head = head[:-2] + "as"
-        return head + ("" if n % 100 == 0 else " e " + num_pt(n % 100, fem))
-    if n >= 20:
-        return _DEZ[n // 10] + ("" if n % 10 == 0 else " e " + num_pt(n % 10, fem))
-    return {1: "uma", 2: "duas"}.get(n, _UN[n]) if fem else _UN[n]
-
-
-def digits_pt(t: str) -> str:
-    """Codigo lido algarismo por algarismo, com pausa onde havia separador (CPF, telefone, protocolo)."""
-    return ", ".join(" ".join(_UN[int(c)] for c in part) for part in re.findall(r"\d+", t))
-
-
-_FEM = re.compile(r"(?:a|as|ção|ções|são|sões|dade|dades|gem|gens)$")
-_MASC = re.compile(r"(?:dias?|mapas?|[eao]mas?)$")
-
-
-def spoken(t: str) -> str:
-    """Texto como deve ser FALADO: todo numero por extenso. O modelo de voz le algarismos de forma instavel
-    ("1368" saiu "10368"); por extenso ele so precisa pronunciar palavras."""
-    integer = lambda x: int(x.replace(".", ""))
-    num = r"\d{1,3}(?:\.\d{3})+(?!\d)|\d+"
-
-    def money(m: re.Match) -> str:
-        n, cents, scale = integer(m[1]), int((m[2] or "0").ljust(2, "0")), m[3]
-        if scale:
-            frac = f" vírgula {plain(m[2])}" if m[2] else ""
-            return f"{num_pt(n)}{frac} {scale} " + ("reais" if scale == "mil" else "de reais")
-        out = [f"{num_pt(n)} " + ("real" if n == 1 else "reais")] if n or not cents else []
-        return " e ".join(out + ([f"{num_pt(cents)} centavo" + ("" if cents == 1 else "s")] if cents else []))
-
-    def plain(x: str) -> str:  # zero a esquerda ou comprido demais = codigo
-        return digits_pt(x) if (len(x) > 1 and x[0] == "0") or len(x) > 6 else num_pt(int(x))
-
-    def date(m: re.Match) -> str:
-        d, mo = int(m[1]), int(m[2])
-        if not (1 <= d <= 31 and 1 <= mo <= 12):
-            return m[0]
-        return ("primeiro" if d == 1 else num_pt(d)) + f" de {_MES[mo]}" + (f" de {num_pt(int(m[3]))}" if m[3] else "")
-
-    def clock(m: re.Match) -> str:
-        h, mi = int(m[1]), int(m[2] or 0)
-        return f"{num_pt(h, True)} hora{'' if h == 1 else 's'}" + (f" e {num_pt(mi)} minuto{'' if mi == 1 else 's'}" if mi else "")
-
-    def ordinal(m: re.Match) -> str:
-        n = int(m[1])
-        if not 1 <= n <= 10:
-            return num_pt(n)
-        return _ORD[n] if m[2] in "ºo°" else _ORD[n][:-1] + "a"
-
-    def integer_word(m: re.Match) -> str:
-        raw, after = m[1], (m[2] or "")
-        if "." not in raw and ((len(raw) > 1 and raw[0] == "0") or len(raw) > 6):
-            return digits_pt(raw) + after
-        word = after.strip().lower()
-        return num_pt(integer(raw), bool(_FEM.search(word)) and not _MASC.search(word)) + after
-
-    t = re.sub(rf"R\$\s*({num})(?:,(\d{{1,2}}))?(?:\s+(mil|milhão|milhões|bilhão|bilhões)\b)?", money, t)
-    t = re.sub(r"\b(\d{1,2})/(\d{2})(?:/(\d{4}))?\b(?!/)", date, t)
-    t = re.sub(r"\b([01]?\d|2[0-3])(?::|h)([0-5]\d)(?!\d)(?:h\b)?", clock, t)
-    t = re.sub(r"\b([01]?\d|2[0-3])()h\b", clock, t)
-    # CPF, CNPJ, CEP, telefone, processo: grupos de algarismos ligados por separador
-    t = re.sub(r"\(\d{2}\)\s*\d{4,5}-?\d{4}|\d+(?:[.\-/]\d+)*(?:-|/)\d+(?:[.\-/]\d+)*", lambda m: digits_pt(m[0]), t)
-    t = re.sub(r"\b(\d+)\s?([ºª°])", ordinal, t)
-    t = re.sub(r"(\d)\s*%", r"\1 por cento", t)
-    t = re.sub(r"(\d)x\b", r"\1 vezes", t)
-    t = re.sub(rf"({num}),(\d+)", lambda m: f"{num_pt(integer(m[1]))} vírgula {plain(m[2])}", t)
-    t = re.sub(r"\b(\d+)\.(\d{1,2})\b(?!\.?\d)", lambda m: f"{plain(m[1])} ponto {plain(m[2])}", t)
-    t = re.sub(r"(?<=[A-Za-zÀ-ÿ])-?(?=\d)|(?<=\d)(?=[A-Za-zÀ-ÿ])", " ", t)
-    return re.sub(rf"({num})(\s+[A-Za-zÀ-ÿ]+)?", integer_word, t)
-
-
-def norm(t: str, accents: bool = True) -> str:
-    t = spoken(t).lower()
-    if not accents:
-        t = "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
-    return " ".join(re.sub(r"[^\w\s]", " ", t).split())
-
-
-_NUM_WORDS = set(_UN + _DEZ + _CEM + ["cem", "mil", "milhão", "milhões"]) - {"_"}
-
-
-def number_words(t: str) -> list[str]:
-    """So os numeros da frase, em ordem ("um" sozinho e artigo, nao conta)."""
-    fold = {"uma": "um", "duas": "dois", "quatorze": "catorze", "milhão": "milhões"}
-    words = [fold.get(w, re.sub(r"entas$", "entos", w)) for w in norm(t).split()]
-    words = [w for w in words if w != "e"]
-    is_num = [w in _NUM_WORDS for w in words]
-    near = lambda i: (i > 0 and is_num[i - 1]) or (i + 1 < len(words) and is_num[i + 1])
-    return [w for i, w in enumerate(words) if is_num[i] and (w != "um" or near(i))]
-
-
-def mismatch(ref: str, hyp: str) -> float:
-    """Erro da fala: diferenca de texto + 1 se algum numero saiu diferente. Um numero trocado muda so 2 ou 3
-    letras da frase e passava na tolerancia."""
-    return cer(ref, hyp) + (number_words(ref) != number_words(hyp))
-
-
-def cer(ref: str, hyp: str) -> float:
-    a, b = norm(ref), norm(hyp)
-    if not a:
-        return 0.0
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1] / len(a)
+    tokens: list[list[Any]] = []  # "48" e ".217," são o mesmo número
+    for w in heard:
+        if tokens and not w.word.startswith(" "):
+            tokens[-1] = [tokens[-1][0] + w.word, tokens[-1][1], w.end]
+        else:
+            tokens.append([w.word, w.start, w.end])
+    hop = sr // 100
+    env = np.sqrt((a[: len(a) // hop * hop].reshape(-1, hop) ** 2).mean(axis=1))
+    worst = 0
+    for word, start, end in tokens:
+        digits = re.sub(r"\D", "", word)
+        if not 3 <= len(digits) <= 6 or digits[0] == "0" or re.search(r"\d[-/:]\d", word):
+            continue
+        loud = np.flatnonzero(env[max(0, int(start * 100)) : int(end * 100)] > env.max() * 0.02)
+        gaps = np.diff(loud)[12:-12]  # com som dos dois lados: a vírgula depois do número não é quebra
+        worst = max(worst, int(gaps.max()) - 1 if len(gaps) else 0)
+    return worst / 100
 
 
 def transcribe(a: Any, sr: int, words: bool = False) -> Any:
@@ -534,6 +450,28 @@ def transcribe(a: Any, sr: int, words: bool = False) -> Any:
     if words:
         return [w for s in segs for w in (s.words or [])]
     return " ".join(s.text.strip() for s in segs).strip()
+
+
+def hear(takes: Iterable[tuple[Any, Any]]) -> Iterator[tuple[Any, Any, list[Any]]]:
+    """(etiqueta, áudio) -> (etiqueta, áudio, palavras ouvidas, com o tempo contado do começo do áudio). Vários áudios por
+    passada do Whisper: ele sempre processa 30 s, e conferir 5 s custa o mesmo que 28 s."""
+    import numpy as np
+
+    pause, window, t = np.zeros(int(0.5 * SR), dtype=np.float32), [], 0.0
+
+    def listen() -> Iterator[tuple[Any, Any, list[Any]]]:
+        words = transcribe(np.concatenate([x for _, y, _ in window for x in (y, pause)]), SR, words=True)
+        for tag, y, a in window:
+            yield tag, y, [replace(w, start=w.start - a, end=w.end - a) for w in words if a - 0.3 <= (w.start + w.end) / 2 <= a + len(y) / SR + 0.3]
+
+    for tag, y in takes:
+        if window and t + len(y) / SR > 28.0:
+            yield from listen()
+            window, t = [], 0.0
+        window.append((tag, y, t))
+        t += (len(y) + len(pause)) / SR
+    if window:
+        yield from listen()
 
 
 # --------------------------------------------------------------------------- #
@@ -559,17 +497,17 @@ def list_voices() -> list[dict[str, Any]]:
 
 
 def pick_prompt(a: Any, sr: int) -> tuple[Any, str, float]:
-    """Melhor trecho de referencia: frases inteiras com 5 a 10 s de fala, transcricao exata do que
-    foi dito (Whisper), terminando numa pausa. Devolve (audio, texto, segundos)."""
+    """Melhor trecho de referência: frases inteiras com 5 a 10 s de fala, transcrição exata do que
+    foi dito (Whisper), terminando numa pausa. Devolve (áudio, texto, segundos)."""
     import numpy as np
 
     words = transcribe(a, sr, words=True)
     if not words:
-        fail("nao consegui entender a gravacao. Grave de novo, perto do microfone, num lugar silencioso.")
+        fail("não consegui entender a gravação. Grave de novo, perto do microfone, num lugar silencioso.")
     best = None
     for i in range(len(words)):
         if i > 0 and words[i].start - words[i - 1].end < 0.25 and not words[i - 1].word.strip().endswith((".", "!", "?", ",")):
-            continue  # comeca so no inicio de frase ou depois de pausa
+            continue  # começa só no início de frase ou depois de pausa
         for j in range(i, len(words)):
             dur = words[j].end - words[i].start
             if dur > 10.5:
@@ -591,7 +529,7 @@ def pick_prompt(a: Any, sr: int) -> tuple[Any, str, float]:
 
 
 def voice_prompt(name: str) -> Any:
-    """Prompt de clonagem, calculado uma vez e reaproveitado (omni: tokens + transcricao; pocket: impressao)."""
+    """Prompt de clonagem, calculado uma vez e reaproveitado (omni: tokens + transcrição; pocket: impressão + frase-guia)."""
     if ENGINE == "pocket":
         return pocket_prompt(name)
     import torch
@@ -605,13 +543,13 @@ def voice_prompt(name: str) -> Any:
         return VoiceClonePrompt(ref_audio_tokens=data["tokens"].to(model.device), ref_text=data["text"], ref_rms=float(data["rms"]))
     ref = d / "reference.wav"
     if not ref.is_file():
-        fail(f"a voz '{name}' nao existe. Vozes: {', '.join(v['name'] for v in list_voices()) or 'nenhuma'}", 4)
+        fail(f"a voz '{name}' não existe. Vozes: {', '.join(v['name'] for v in list_voices()) or 'nenhuma'}", 4)
     clip, text, sec = pick_prompt(read_wav(ref), SR)
     import soundfile as sf
 
     sf.write(str(d / "prompt.wav"), clip, SR, subtype="PCM_16")
     (d / "prompt.txt").write_text(text, encoding="utf-8")
-    log(f"trecho de referencia: {sec:.1f}s - \"{text}\"")
+    log(f"trecho de referência: {sec:.1f}s - \"{text}\"")
     p = model.create_voice_clone_prompt((torch.from_numpy(clip), SR), ref_text=text)
     torch.save({"tokens": p.ref_audio_tokens.cpu(), "text": p.ref_text, "rms": float(getattr(p, "ref_rms", 0.1) or 0.1)}, cache)
     return p
@@ -622,30 +560,36 @@ def pocket_prompt(name: str) -> Any:
 
     d = voice_dir(name)
     model = tts()
-    cache = d / f"prompt-pocket-{POCKET_REV[:8]}.npy"
+    cache = d / f"prompt-pocket-{POCKET_REV[:8]}-2.npz"
     if cache.is_file():
-        return model.voice_state(np.load(cache))
+        data = np.load(cache)
+        return model.voice_state(data["emb"]), data["lead"] if data["lead"].size else None
     ref = d / "reference.wav"
     if not ref.is_file():
-        fail(f"a voz '{name}' nao existe. Vozes: {', '.join(v['name'] for v in list_voices()) or 'nenhuma'}", 4)
+        fail(f"a voz '{name}' não existe. Vozes: {', '.join(v['name'] for v in list_voices()) or 'nenhuma'}", 4)
     a = read_wav(ref)
     s0, _ = speech_bounds(a, SR)
     a = a[max(0, int((s0 - 0.1) * SR)) :][: 30 * SR]
-    a = (a * (0.9 / max(float(abs(a).max()), 1e-6))).astype("float32")
-    emb = model.encode_voice(a)
-    np.save(cache, emb)
-    return model.voice_state(emb)
+    emb = model.encode_voice((a * (0.9 / max(float(abs(a).max()), 1e-6))).astype("float32"))
+    state = model.voice_state(emb)
+    # todas as frases continuam a frase-guia: ela precisa ter saído inteira
+    with ThreadPoolExecutor(SPEAKERS) as pool:
+        leads = hear(pool.map(lambda i: model.lead(state, SEED + i), range(10)))
+        lead = next((x for x, _, heard in leads if errors(model.LEAD, "".join(w.word for w in heard)) == 0), None)
+    np.savez(cache, emb=emb, lead=np.zeros(0) if lead is None else lead)
+    return state, lead
 
 
-def synth(text: str, prompt: Any, seed: int, steps: int = NUM_STEP) -> Any:
+def synth(text: str, prompt: Any, attempt: int) -> Any:
     import numpy as np
 
-    model = tts()
-    if ENGINE == "pocket":
-        return model.generate(text, prompt, seed=seed)
+    model, seed = tts(), SEED + 1000 * attempt
+    if ENGINE == "pocket":  # repetir com o sorteio contido repete o erro: a segunda tentativa em diante varia mais
+        return model.generate(text, prompt, seed, 0.3 if attempt == 0 else 0.6)
     import torch
 
     torch.manual_seed(seed)
+    steps = STEP_SCHEDULE[min(attempt, len(STEP_SCHEDULE) - 1)]
     return np.asarray(model.generate(text=text, language="pt", voice_clone_prompt=prompt, num_step=steps, speed=SPEED)[0], dtype=np.float32).reshape(-1)
 
 
@@ -682,22 +626,22 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
     import soundfile as sf
 
     if not NAME_RE.match(name):
-        fail("nome invalido: use letras minusculas, numeros, - ou _ (ex.: moretto)")
+        fail("nome inválido: use letras minúsculas, números, - ou _ (ex.: maria)")
     if not consent.strip():
-        fail("falta o consentimento: a voz precisa ser sua ou de alguem que autorizou o uso.")
+        fail("falta o consentimento: a voz precisa ser sua ou de alguém que autorizou o uso.")
     if not ready():
-        fail("modelos de voz nao baixados. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
+        fail("modelos de voz não baixados. Rode: node <skill>/scripts/fv.mjs voice setup", 3)
     low_priority()
     full = np.concatenate([read_wav(Path(p)) for p in audio_paths])
     if float(np.max(np.abs(full)) if len(full) else 0) < 0.02:
-        fail("a gravacao esta muda ou baixa demais. Confira o microfone e grave de novo.")
+        fail("a gravação está muda ou baixa demais. Confira o microfone e grave de novo.")
     s0, s1 = speech_bounds(full, SR)
     if s1 - s0 < MIN_REF_SEC:
-        fail(f"so ha {s1 - s0:.1f}s de fala; grave de 15 a 30 segundos falando normalmente.")
+        fail(f"só há {s1 - s0:.1f}s de fala; grave de 15 a 30 segundos falando normalmente.")
     d = voice_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     for old in d.iterdir():
-        if old.name != "profile.json" and old.suffix in {".npy", ".pt", ".safetensors", ".mp3", ".txt"} or old.name == "prompt.wav":
+        if old.name != "profile.json" and old.suffix in {".npy", ".npz", ".pt", ".safetensors", ".mp3", ".txt"} or old.name == "prompt.wav":
             old.unlink(missing_ok=True)
     sf.write(str(d / "reference.wav"), full, SR, subtype="PCM_16")
     t0 = time.time()
@@ -708,7 +652,7 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
         "engine": ENGINE,
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "speechSeconds": round(speech, 1),
-        "quality": "otima" if speech >= GOOD_REF_SEC else "boa",
+        "quality": "ótima" if speech >= GOOD_REF_SEC else "boa",
         "source": source,
         "consent": consent.strip(),
     }
@@ -718,127 +662,125 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
     return 0
 
 
-# Cenas por lote: ~28 s de fala, o que o Whisper confere de uma vez. E tambem o maximo que uma interrupcao perde.
-LOT = 5
-
-
 def cmd_speak(name: str, jobs_file: str) -> int:
-    """Fala cada texto com a voz da pessoa e confere a fala. jobs: [{id, text, expectSec, dst, key?}].
-    Escreve <jobs>.result.json com {id: {ok, text, key, speechStart, speechEnd, duration, cer, heard}}, atualizado a
-    cada lote: se o processo for interrompido, quem chamou retoma so o que falta."""
+    """Fala cada frase com a voz da pessoa e confere. jobs: [{id, group, text, say, dst}], com `text` como aparece
+    escrito e `say` por extenso. Cada frase aprovada vira <dst> (WAV) e <dst>.json (tempo das palavras) na hora:
+    se o processo for interrompido, quem chamou refaz só o que falta."""
     import numpy as np
     import soundfile as sf
 
     low_priority()
     jobs = json.loads(Path(jobs_file).read_text(encoding="utf-8"))
     t0 = time.time()
+    loader = threading.Thread(target=asr)  # as duas redes carregam ao mesmo tempo
+    loader.start()
     tts()
+    loader.join()
     prompt = voice_prompt(name)
-    check = not os.environ.get("FV_VOICE_NO_CHECK")
-    if check:
-        asr()  # carrega antes, para o tempo de carga nao entrar na conferencia
-    t_load = time.time() - t0
-    log(f"voz '{name}' carregada em {t_load:.0f}s (motor {ENGINE}, {device() if ENGINE == 'omni' else 'cpu'})")
-    result_file = Path(jobs_file + ".result.json")
-    results: dict[str, Any] = json.loads(result_file.read_text(encoding="utf-8")) if result_file.exists() else {}
-    clock = {"gerar": 0.0, "conferir": 0.0, "geracoes": 0, "conferencias": 0}
+    log(f"voz '{name}' carregada em {time.time() - t0:.0f}s (motor {ENGINE}, {device() if ENGINE == 'omni' else 'cpu'})")
+    tries = 6 if ENGINE == "pocket" else TRIES
+    best: dict[str, tuple[int, str, Any, list[dict[str, Any]]]] = {}
+    broken = 50  # número dito com uma pausa no meio: pior que letra trocada, melhor que número errado
+    left = {j["id"]: j for j in jobs}  # ainda sem fala aprovada
 
-    tries = 5 if ENGINE == "pocket" else TRIES
+    def speak(unit: list[dict[str, Any]], attempt: int) -> Any:
+        y = synth(" ".join(j["say"] for j in unit), prompt, attempt)
+        return y[: int((speech_bounds(y, SR)[1] + 0.12) * SR)]
 
-    def steps_for(attempt: int) -> int:
-        return STEP_SCHEDULE[min(attempt, len(STEP_SCHEDULE) - 1)]
+    def cut(y: Any, a: float, b: float) -> float | None:
+        """Meio do silêncio entre duas frases; None se elas saíram coladas."""
+        hop = int(0.01 * SR)
+        i0, i1 = max(0, int(a * SR) // hop - 6), int(b * SR) // hop + 6
+        env = np.array([float(np.sqrt((y[i * hop : (i + 1) * hop] ** 2).mean() + 1e-12)) for i in range(i0, min(i1, len(y) // hop))])
+        if not len(env):
+            return None
+        smooth = np.convolve(env, np.ones(5) / 5, mode="same")
+        i = int(smooth.argmin())
+        return (i0 + i + 0.5) * hop / SR if smooth[i] < float(np.abs(y).max()) * 0.03 else None
 
-    def generate(u: dict[str, Any]) -> Any:
-        tg = time.time()
-        y = synth(u["text"], prompt, SEED + 1000 * u["attempt"] + 37 * u["k"], steps_for(u["attempt"]))
-        clock["gerar"] += time.time() - tg
-        clock["geracoes"] += 1
-        _, s1 = speech_bounds(y, SR)
-        return y[: int((s1 + 0.12) * SR)]
+    def pieces(unit: list[dict[str, Any]], y: Any, heard: list[Any]) -> Iterator[tuple[dict[str, Any], Any, list[Any], float]]:
+        """(frase, áudio dela, palavras dela, onde ela começa), para as frases faladas juntas. Frase colada na vizinha fica
+        de fora: é falada de novo, sozinha."""
+        if len(unit) == 1:
+            yield unit[0], y, heard, 0.0
+            return
+        raw = [{"word": w.word.strip(), "startMs": w.start * 1000, "endMs": w.end * 1000} for w in heard]
+        timed = align(" ".join(j["text"] for j in unit), raw)
+        edges, k = [0.0], 0
+        for j in unit[:-1]:
+            k += len([w for w in j["text"].split() if fold(w)])
+            c = cut(y, timed[k - 1]["endMs"] / 1000, timed[k]["startMs"] / 1000) if k < len(timed) else None
+            edges.append(c if c is not None else -1.0)
+        edges.append(len(y) / SR)
+        for j, a, b in zip(unit, edges, edges[1:]):
+            if a >= 0 and b - a >= 0.3:
+                yield j, y[int(a * SR) : int(b * SR)], [w for w in heard if a <= (w.start + w.end) / 2 <= b], a
 
-    def verify(batch: list[dict[str, Any]]) -> None:
-        """Confere varias unidades com UMA passada do Whisper por janela de ate ~28 s.
-        (O Whisper sempre processa 30 s: conferir 5 s sozinho custa o mesmo que 28 s.)"""
-        gap = int(0.8 * SR)
-        i = 0
-        while i < len(batch):
-            window, spans, t = [], [], 0.0
-            while i < len(batch) and (not spans or t + len(batch[i]["y"]) / SR <= 28.0):
-                dur = len(batch[i]["y"]) / SR
-                window += [batch[i]["y"], np.zeros(gap, dtype=np.float32)]
-                spans.append((batch[i], t, t + dur))
-                t += dur + gap / SR
-                i += 1
-            tq = time.time()
-            ws = transcribe(np.concatenate(window), SR, words=True)
-            clock["conferir"] += time.time() - tq
-            clock["conferencias"] += 1
-            for u, t0u, t1u in spans:
-                mine = [w for w in ws if t0u - 0.3 <= (w.start + w.end) / 2 <= t1u + 0.3]
-                u["heard"] = "".join(w.word for w in mine).strip()
-                u["words"] = [{"word": w.word.strip(), "start": max(0.0, w.start - t0u), "end": max(0.0, w.end - t0u)} for w in mine if w.word.strip()]
-                u["err"] = mismatch(u["text"], u["heard"])
+    def save(job: dict[str, Any]) -> None:
+        bad, _, y, words = best[job["id"]]
+        dst = Path(job["dst"])
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        y = y * min(1.0, 0.95 / (float(np.max(np.abs(y))) or 1.0))
+        sf.write(str(dst), y, SR, subtype="PCM_16")
+        meta = Path(f"{dst}.json")
+        meta.with_suffix(".part").write_text(json.dumps({"words": words, "letras": bad}, ensure_ascii=False), encoding="utf-8")
+        os.replace(meta.with_suffix(".part"), meta)
+        del left[job["id"]]
+        if len(left) % 10 == 0:
+            log(f"{len(jobs) - len(left)} de {len(jobs)} frases faladas e conferidas")
 
-    for at in range(0, len(jobs), LOT):
-        lot = jobs[at : at + LOT]
-        # Unidade = o que e gerado e conferido de uma vez (pocket: cada frase; omni: a cena inteira).
-        units: list[dict[str, Any]] = []
-        for job in lot:
-            text = spoken(" ".join(str(job["text"]).split()))
-            parts = tts().split(text) if ENGINE == "pocket" else [text]
-            for k, part in enumerate(parts):
-                units.append({"job": str(job["id"]), "k": k, "text": part, "attempt": 0, "best": None})
-        pending = units
-        while pending:
-            for u in pending:
-                u["y"] = generate(u)
-            if check:
-                verify(pending)
-            else:
-                for u in pending:
-                    u.update(heard=u["text"], words=[], err=0.0)
-            retry = []
-            for u in pending:
-                if u["best"] is None or u["err"] < u["best"]["err"]:
-                    u["best"] = {k: u[k] for k in ("y", "heard", "words", "err")}
-                if u["best"]["err"] > MAX_CER and u["attempt"] + 1 < tries:
-                    log(f"{u['job']}: ouvi \"{u['heard']}\" - refazendo")
-                    u["attempt"] += 1
-                    retry.append(u)
-            pending = retry
+    def check(takes: Iterable[tuple[list[dict[str, Any]], Any]], attempt: int) -> list[tuple[list[dict[str, Any]], Any]]:
+        """Confere, grava as frases aprovadas e devolve as falas em dúvida."""
+        doubt = []
+        for unit, y, heard in hear(takes):
+            for j, part, words, at in pieces(unit, y, heard):
+                said = "".join(w.word for w in words).strip()
+                split = number_pause(part, SR, [replace(w, start=w.start - at, end=w.end - at) for w in words]) > 0.15
+                bad = errors(j["text"], said) + (broken if split else 0)
+                if j["id"] not in best or bad < best[j["id"]][0]:
+                    timed = align(j["text"], [{"word": w.word.strip(), "startMs": (w.start - at) * 1000, "endMs": (w.end - at) * 1000} for w in words])
+                    if timed:  # o Whisper erra a ponta da frase em até 0,8 s, e o clique espera a última palavra: quem manda é o som
+                        a, b = (x * 1000 for x in speech_bounds(part, SR))
+                        timed[0].update(startMs=a, endMs=max(a, timed[0]["endMs"]))
+                        timed[-1].update(startMs=min(b, timed[-1]["startMs"]), endMs=b)
+                    best[j["id"]] = (bad, f'ouvi "{said}"' + (", com uma pausa no meio do número" if split else ""), part, timed)
+                # diferença pequena que continua na segunda vez que a frase é falada é do reconhecedor, não da fala
+                if j["id"] in left and best[j["id"]][0] <= (1 if attempt == 0 else max(2, int(0.04 * len(j["text"])))):
+                    save(j)
+            if any(j["id"] in left for j in unit):
+                doubt.append((unit, y))
+        return doubt
 
-        for job in lot:
-            jid = str(job["id"])
-            mine = [u for u in units if u["job"] == jid]
-            audio, words, errs, offset = [], [], [], 0.0
-            for n, u in enumerate(mine):
-                b = u["best"]
-                if audio:
-                    gap = 0.38 if mine[n - 1]["text"].rstrip()[-1:] in ".!?" else 0.22
-                    audio.append(np.zeros(int(gap * SR), dtype=np.float32))
-                    offset += gap
-                audio.append(b["y"])
-                words += [{"word": w["word"], "startMs": round((offset + w["start"]) * 1000, 1), "endMs": round((offset + w["end"]) * 1000, 1)} for w in b["words"]]
-                offset += len(b["y"]) / SR
-                errs.append(b["err"] * max(1, len(u["text"])))
-            y = np.concatenate(audio)
-            s0, s1 = speech_bounds(y, SR)
-            err = sum(errs) / max(1, sum(max(1, len(u["text"])) for u in mine))
-            heard = " ".join(u["best"]["heard"] for u in mine)
-            log(f"{jid}: {s1 - s0:.1f}s de fala" + (f", conferencia {100 * max(0.0, 1 - err):.0f}%" if check else ""))
-            y = np.concatenate([y, np.zeros(int(0.35 * SR), dtype=np.float32)])
-            y = y * min(1.0, 0.95 / (float(np.max(np.abs(y))) or 1.0))
-            Path(job["dst"]).parent.mkdir(parents=True, exist_ok=True)
-            sf.write(job["dst"], y, SR, subtype="PCM_16")
-            # tempos de cada palavra MEDIDOS na fala final: legenda colada na voz
-            results[jid] = {"ok": True, "text": str(job["text"]), "key": job.get("key"), "speechStart": round(s0, 3), "speechEnd": round(s1, 3), "duration": round(len(y) / SR, 3), "cer": round(err, 4), "heard": heard, "words": words}
-            if err > MAX_CER:
-                log(f"{jid}: AVISO - mesmo refeita, a fala nao bateu com o roteiro; reescreva esse trecho com outras palavras (ouvi \"{heard}\")")
-        part = result_file.with_suffix(".part")
-        part.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
-        os.replace(part, result_file)
-    clock["carregar"] = t_load
-    log(f"tempos: carregar {t_load:.0f}s | gerar {clock['gerar']:.0f}s ({clock['geracoes']} geracoes) | conferir {clock['conferir']:.0f}s ({clock['conferencias']} chamadas)")
+    units: list[list[dict[str, Any]]] = []
+    for j in jobs:
+        last = units[-1] if units else None
+        if ENGINE == "omni" and last and last[-1]["group"] == j["group"] and sum(len(x["say"]) for x in last) + len(j["say"]) <= UNIT_CHARS:
+            last.append(j)
+        else:
+            units.append([j])
+
+    count = 0
+    with ThreadPoolExecutor(SPEAKERS) as pool:
+        # motor leve: fala as próximas enquanto confere as prontas; na placa de vídeo, uma coisa por vez, para caber na memória
+        each = pool.map if ENGINE == "pocket" else map
+        for attempt in range(tries):
+            if attempt:
+                units = [[j] for j in left.values()]
+                for j in left.values():
+                    log(f"refazendo \"{j['text']}\": {best[j['id']][1] if j['id'] in best else 'colada na frase vizinha'}")
+            count += len(units)
+            doubt = check(zip(units, each(lambda u: speak(u, attempt), units)), attempt)
+            if len(units) > 1:  # o Whisper às vezes pula uma frase bem falada: ouve as duvidosas de novo, com outras vizinhas
+                check(reversed(doubt), attempt)
+            if not left:
+                break
+    log(f"{count} gerações, {time.time() - t0:.0f}s")
+    if left:
+        fail(
+            "a voz não conseguiu falar direito estas frases, mesmo repetindo. Reescreva cada uma com outras palavras (ou ensine o nome em `pronounce`):\n  - "
+            + "\n  - ".join(f"\"{j['text']}\" ({best[j['id']][1] if j['id'] in best else 'sem fala'})" for j in left.values()),
+            5,
+        )
     return 0
 
 
@@ -847,7 +789,7 @@ def cmd_remove(name: str) -> int:
 
     d = voice_dir(name)
     if not d.is_dir():
-        fail(f"a voz '{name}' nao existe")
+        fail(f"a voz '{name}' não existe")
     shutil.rmtree(d)
     log(f"voz '{name}' removida")
     return 0
@@ -869,6 +811,8 @@ def main() -> None:
     r = sub.add_parser("remove")
     r.add_argument("--name", required=True)
     a = ap.parse_args()
+    if a.cmd != "fetch":
+        offline()
     handlers = {
         "check": cmd_check,
         "fetch": cmd_fetch,
@@ -876,7 +820,7 @@ def main() -> None:
         "speak": lambda: cmd_speak(a.name, a.jobs),
         "remove": lambda: cmd_remove(a.name),
     }
-    sys.exit(handlers[a.cmd]())
+    leave(handlers[a.cmd]())
 
 
 if __name__ == "__main__":

@@ -1,185 +1,171 @@
 ---
 name: feature-video
-description: Gera UM vídeo MP4 Full HD narrado em pt-BR, 100% gratuito e local, que comprova em tempo real as alterações de uma feature e TODOS os critérios de aceite rodando na aplicação de verdade (tela sempre cheia sem zoom, cursor, capítulos por critério, checklist, legendas e cor da marca). Narra com a voz que o usuário escolher, inclusive a VOZ DELE, gravada uma vez no navegador e clonada localmente com um modelo leve. Entrega também prints anotados de cada critério. Prepara tudo sozinha. Use quando o usuário pedir /feature-video, "vídeo da feature", "vídeo de demonstração", "vídeo de evidência/homologação", "gravar os critérios de aceite", "vídeo com a minha voz", "trocar a voz", "clonar minha voz", "prints dos critérios" ou quiser provar visualmente uma entrega.
-argument-hint: "[feature + critérios de aceite + URL do app (opcional)]"
+description: Gera um vídeo MP4 Full HD narrado em pt-BR que comprova, no sistema em execução, cada critério de aceite de uma feature. O navegador percorre as telas de verdade (menu, filtro, listagem, resultado), a voz diz o nome de cada critério e só afirma o que está escrito na tela. Entrega também legenda e um print anotado por prova. Gratuito e local, com voz pronta ou com a voz da própria pessoa. Use quando pedirem /feature-video, "vídeo da feature", "vídeo de evidência", "evidência de homologação", "vídeo de demonstração", "gravar os critérios de aceite", "prints dos critérios", "vídeo com a minha voz", "trocar a voz" ou "clonar minha voz".
+argument-hint: "[feature + critérios de aceite + endereço do app (opcional)]"
 ---
 
-# /feature-video: vídeo de evidência da feature
+# /feature-video
 
 Pedido do usuário (se vier vazio, use a mensagem que acionou a skill): $ARGUMENTS
 
-**Entrega:** `.feature-video-studio/out/feature-demo.mp4` (1920x1080, 30fps, H.264 CRF 15 + AAC 192k) na raiz do projeto: abertura, um capítulo por critério de aceite gravado no app real e encerramento com todos "Validado". Junto: `out/feature-demo.srt` e `out/prints/` (um print anotado por prova, `index.html` e `prints.md` para o PR).
+Você escreve **um arquivo**, o roteiro. Um comando grava o app, fala, monta o vídeo e confere cada frase contra a tela. Se uma frase citar um número, um nome ou uma quantidade que não está escrita na tela naquele momento, o vídeo não sai, e a mensagem diz o que corrigir.
 
-**Fluxo inteiro:** Passo 1 (perguntar a voz e esperar a escolha) → Passo 2 (ambiente) → Passo 3 (critérios, rápido) → Passo 4 (roteiro + script de gravação) → `run all`. Nada além disso.
-
-## Regras
-
-1. **Gratuito e local.** Vozes prontas: `edge-tts` (pt-BR). Voz do usuário: clonada no próprio PC pela skill, sem login, com motor escolhido pelo hardware (OmniVoice em GPU/CPU forte, Pocket TTS em notebook fraco) e cada cena conferida por reconhecimento de fala. Proibido ElevenLabs, OpenAI TTS ou qualquer API paga.
-2. **Isolamento.** Tudo fica em `.feature-video-studio/`. Não instale nada no projeto do usuário e não altere o código do app para "forçar" um critério.
-3. **Nada de mockups.** Cada critério roda no app de verdade, com assert real antes do `markEvent`. Critério que falha de verdade = pare e relate o bug com `tmp/raw/<id>.error.png`. Nunca gere vídeo dizendo que ele passou.
-4. **Voz só com consentimento.** Clone apenas a voz do próprio usuário ou de quem autorizou. Recuse clonar terceiros (famosos, colegas, clientes) e ofereça uma voz pronta.
-5. **O vídeo é montado só pelo FFmpeg da skill, via `run all`.** Não há escolha de motor. Nunca use Remotion, MoviePy, gravação de tela ou script próprio, nem edite `.feature-video-studio/scripts/` (o `run` restaura). Se o FFmpeg faltar, a skill instala; se uma etapa falhar ou estourar o limite de tempo, corrija a causa ou relate ao usuário, sem contornar.
-6. **A voz é a que o usuário escolheu.** Nunca escreva `voice`/`voiceClone` no storyboard e nunca troque de voz por conta própria. Se a voz escolhida falhar, o `run all` para com erro: resolva ou pergunte, não gere com outra voz.
+A entrega fica em `.feature-video-studio/out/<feature>/`: o MP4 (1920x1080, 30 quadros por segundo), a legenda `.srt`, `prints/` (uma imagem por prova, com `prints.md` para colar no PR ou no item de trabalho) e `auditoria/` (um quadro de cada passo, para você conferir).
 
 ## Comandos
 
-- `FV` = `scripts/fv.mjs` dentro da pasta desta skill (a pasta deste SKILL.md), por exemplo `~/.claude/skills/feature-video/scripts/fv.mjs`.
-- `FVS` = `.feature-video-studio/scripts/fv.mjs` (existe depois do primeiro `go`).
-- Rode tudo a partir da raiz do repositório do app. Funciona igual em Windows, Linux e macOS.
+`FV` é `scripts/fv.mjs` na pasta deste SKILL.md. Rode tudo na raiz do projeto do app.
 
-## Passo 1: voz (sempre primeiro, e esperar a resposta)
+| Comando | Para quê |
+|---|---|
+| `node <FV> voice status --json` | ver a voz atual e as disponíveis |
+| `node <FV> go` | preparar o que faltar na máquina e no projeto |
+| `node <FV> run look <endereço> ["o que clicar" ...]` | andar pelo app e ler o que existe em cada tela |
+| `node <FV> run check` | conferir só o texto do roteiro (segundos) |
+| `node <FV> run all` | gerar o vídeo |
+| `node <FV> run login <endereço>` | abrir uma janela para a **pessoa** entrar no sistema (SSO, segundo fator) |
 
-Antes de qualquer outra coisa (nada de setup, git ou roteiro antes da escolha):
+## Regras
 
-1. Rode `node "<FV>" voice status --json`. Ele devolve `current`/`label` (a voz usada da última vez), `clones` (vozes gravadas pelo usuário) e `builtins` (vozes prontas).
-2. **Pergunte ao usuário qual voz usar** (use a ferramenta de pergunta se houver) e **espere a resposta**. Opções, nesta ordem:
-   - uma por voz gravada em `clones` ("Minha voz 'moretto'"), marcando a usada da última vez como recomendada;
-   - **"Gravar uma voz nova (~30 s)"**;
-   - **"Antonio (masculina)"** e **"Francisca (feminina)"** (e as demais de `builtins` se o usuário pedir outras).
+1. **Só o app de verdade.** Nada de tela falsa, dado inventado ou código do app alterado para passar. Critério que falha no app é bug: pare e relate, com o print do erro.
+2. **Mostre o caminho.** Todo critério começa na página inicial e chega à tela clicando no menu, como uma pessoa faria. Quem assiste nunca viu esse sistema. Um app de uma tela só, sem menu, já começa nela.
+3. **Fale só o que se vê.** Antes de dizer "as operadoras da tabela 215", abra a tabela 215 e mostre a lista de operadoras.
+4. **A voz é escolha do usuário.** Não troque de voz por conta própria, nem quando ela falhar. Clone apenas a voz do próprio usuário ou de quem autorizou.
+5. **O vídeo sai só pelo `run all`.** Não use outro gravador, editor ou script de vídeo, e não edite `.feature-video-studio/scripts/` nem `src/`: o comando restaura os originais.
+6. **Senha nunca no roteiro nem no chat.** Use variável de ambiente ou `run login`.
+
+## Passo 1: voz
+
+O pedido já diz a voz ("com a voz do Antonio", "com a minha voz")? Rode `node <FV> voice use <antonio|francisca|nome>` e vá para o Passo 2. O nome de uma voz gravada está em `clones`, no resultado de `voice status --json`.
+
+Se o pedido não diz a voz, faça isto antes de tudo e espere a resposta:
+
+1. Rode `node <FV> voice status --json`. O campo `current` é a última voz usada, `clones` são as vozes gravadas pela pessoa e `builtins` são as prontas.
+2. Pergunte qual voz usar, nesta ordem: cada voz de `clones` (recomende a última usada), "Gravar a minha voz (30 s)", "Antonio (masculina)", "Francisca (feminina)".
 3. Aplique a escolha:
-   - Voz gravada ou pronta: `node "<FV>" voice use <nome|antonio|francisca>`.
-   - "Gravar uma voz nova": rode `node "<FV>" voice record` em segundo plano. Ele abre o estúdio de voz no navegador e imprime `VOICE_URL: http://localhost:...`; mande a URL em uma linha ("Abri o estúdio de voz: leia o texto da tela e clique em Salvar e usar esta voz; depois, em Pronto"). Na primeira vez a página instala sozinha o motor de voz certo para o hardware (sem conta nem login). **Espere o comando terminar** (o usuário clica em "Pronto") e confira `voice status --json` (`chosen: true`, voz nova em `current`).
-4. Confirme em uma linha a voz escolhida e só então siga para o Passo 2.
-
-- Trocar de voz depois: `node "<FV>" voice` (mesmo estúdio) ou `voice use <nome>`.
-- Arquivo de áudio fornecido pelo usuário: confirme que a voz é dele (ou autorizada) e rode `node "<FV>" voice clone "<arquivo>" --name <nome> --consent`.
+   - voz pronta ou já gravada: `node <FV> voice use <antonio|francisca|nome>`;
+   - gravar: rode `node <FV> voice record` em segundo plano, mande à pessoa o endereço que aparece em `VOICE_URL`, espere o comando terminar e confira com `voice status --json`;
+   - arquivo de áudio que a pessoa mandou: confirme que a voz é dela ou foi autorizada e rode `node <FV> voice clone "<arquivo>" --name <nome> --consent`.
 
 ## Passo 2: ambiente
 
-Rode `node "<FV>" go`. Ele prepara o que faltar (só a primeira execução no projeto demora: npm, Chromium, edge-tts, FFmpeg; nada disso precisa estar no sistema) e termina com `ESTUDIO PRONTO` ou com o próximo passo:
+Rode `node <FV> go`. A primeira vez na máquina baixa o navegador, o FFmpeg e a voz. No fim, procure a linha `STATUS`:
 
-- `STATUS: NEEDS_SYSTEM`: falta algo do sistema (Python, bibliotecas do Chromium no Linux). Peça permissão em uma linha e rode `node "<FV>" install-system python` (ou `chromium-deps`), depois `go` de novo.
+- `STATUS: READY`: siga para o Passo 3.
+- `STATUS: NEEDS_SYSTEM`: falta um programa do sistema. Peça permissão e rode o comando que aparece em `NEXT`.
 - `STATUS: NEEDS_VOICE`: volte ao Passo 1.
-- Sem `node`: peça para instalar o Node.js 20+ (https://nodejs.org).
 
-## Passo 3: critérios de aceite (rápido, sem varrer o repositório)
+## Passo 3: critérios
 
-Pare na primeira fonte que trouxer os critérios:
+Pare na primeira fonte que trouxer os critérios de aceite:
 
-1. A mensagem do usuário.
-2. O PR/issue da branch: `gh pr view --json title,body` (se houver `gh` e PR).
-3. Commits e arquivos da branch: `git log --oneline <base>..HEAD` e `git diff <base>...HEAD --stat` (base `main`, `master` ou `develop`; sem commits, `git status`). Derive os critérios daí e avise no relatório que foram derivados.
+1. a mensagem do usuário ou o arquivo que ele citou;
+2. o PR ou o item de trabalho da branch (`gh pr view --json title,body`, `az boards work-item show --id <n>`), se a ferramenta existir;
+3. os commits e arquivos da branch (`git log --oneline <base>..HEAD`, `git diff <base>...HEAD --stat`). Neste caso, avise no fim que você deduziu os critérios.
 
-Leia **só** os arquivos de tela necessários para escrever os seletores (rotas, componentes alterados). Não leia o diff inteiro nem documentação geral. Cubra: validações/erros, campos que aparecem e somem, loading e o caminho feliz até o sucesso.
+Grave **todos** os critérios:
 
-**URL do app:** a que o usuário deu; senão o script `dev`/`start` do `package.json` e a porta padrão (Vite 5173, Next/CRA 3000, Angular 4200). O `run all` sobe o app local sozinho se estiver parado. Falta URL ou login de teste: pergunte em uma linha.
+- Se só uma parte do critério aparece na tela, prove essa parte. Escreva em `name` o que é provado de fato e diga na resposta o que ficou de fora.
+- Se nada dele aparece na tela, diga qual é e por quê antes de gerar.
 
-## Passo 4: roteiro e gravação (dois arquivos)
+Os textos da abertura (`before`, `after`, `goal`) e o motivo de cada critério (`why`) saem da mesma fonte dos critérios. Não invente motivo nem benefício. Se a fonte não diz como era antes, use o que o diff mostra. Se não diz o objetivo, escreva o que a feature faz, sem prometer ganho, e avise na resposta.
 
-**`.feature-video-studio/tmp/storyboard.json`**, no formato de `references/storyboard-schema.md`:
-- Cenas `intro` → uma ou mais `demo` por critério (com `criterionId`) → `outro`. Ids viram nomes de arquivo (`intro`, `ca-01`, `ca-02b`, `outro`).
-- **Quem assiste nunca viu essa tela.** O vídeo serve para alguém testar e entender: diga onde clicar, o que digitar, por que está fazendo aquilo e o que mudou. Sem ler código, URLs ou símbolos. Números podem ir em algarismos ("368 inscrições", "R$ 1.250,90"): a skill fala por extenso e confere cada um.
-- **Abertura com antes e depois (obrigatório):** `before` e `after` (uma frase cada, aparecem lado a lado na tela) e a narração da `intro` com 25 a 90 palavras: como era, como ficou e qual o objetivo da mudança.
-- **Apresentação do critério (obrigatório):** a primeira cena de cada critério tem `opening`, de 12 a 50 palavras, falada sobre o cartão antes de o app aparecer. Não leia o título: explique o que vai ser validado, o que deve passar a acontecer (ou deixar de acontecer) e por causa de qual regra. Ex.: `"Neste critério, vamos validar que o pedido não pode mais ser finalizado sem CPF, porque a nota fiscal depende dele."`. O `opening` não conta como trecho e não tem `rec.beat()`.
-- **Um passo por trecho (obrigatório):** mostre o caminho inteiro, desde o menu. Cada clique ou digitação tem a sua fala dizendo onde é: `"No menu do topo, eu clico em Cadastros, | e depois em Inscrições, para abrir a lista. | No campo Código do bairro, eu digito 70, | e clico em Filtrar. | O total caiu para 368 inscrições."`. O mouse para no alvo, um destaque numerado mostra "Clique: ..." ou "Digite: ...", a voz explica e só então a ação acontece. Mais de 2 ações num trecho é erro. Cena demo: 8 a 80 palavras no total e até 30 por trecho; se passar, divida em duas cenas do mesmo critério.
-- **Fala amarrada à tela (obrigatório):** em toda cena demo, separe a narração em trechos com `|` (pelo menos dois), cada um sempre depois de pontuação (vírgula, ponto, dois-pontos...). Cada `|` corresponde a um `await rec.beat()` na gravação, na mesma ordem: o trecho só começa quando a tela chega ali. Ex.: `"Primeiro, tentamos finalizar o pedido sem informar o CPF: | o sistema bloqueia, com o alerta em vermelho."`. O trecho de uma ação longa (preencher formulário, calcular) precisa de fala à altura: conte ~2,5 palavras por segundo de tela (digitar 25 letras leva ~2s) e quebre em mais trechos com `|` + `rec.beat()` se precisar. O `sync` FALHA se algum trecho ficar mais de 2s sem fala, se faltar pontuação antes do `|` ou se a cena não tiver `|`.
-- **Fale como quem apresenta, enquanto faz:** "agora eu abro a opção Destinatário, | troco a inscrição | e salvo.", não "Pela opção Destinatário, informa-se a inscrição.". O trecho que anuncia um clique tem o `rec.beat()` ANTES do `humanClick`; nunca descreva como futuro algo que já está na tela. O `run tts` e o `run all` validam o storyboard em segundos (palavras, `|`, pontuação, critérios cobertos) e param antes de gastar tempo.
-- Toda cena demo com `lookFor` curto ("o alerta vermelho abaixo do e-mail"). `changesSummary`: 2 a 5 itens do diff. Cor clara no app (tema/CSS)? Preencha `brand: { "name", "accent" }`.
+O endereço do app é o que o usuário deu ou o do script `dev` ou `start` do projeto. Se o app local estiver parado, `run look` e `run all` rodam esse script sozinhos.
 
-**Assim que salvar o storyboard, comece a narração em segundo plano**: `node .feature-video-studio/scripts/fv.mjs run tts` (não espere). A voz é a etapa mais longa em PC sem placa de vídeo e só depende do roteiro: ela anda enquanto você escreve o script de gravação. O `run all` espera essa narração terminar e reaproveita tudo, sem gerar duas vezes. Se você mudar uma fala depois, só ela é refeita.
+## Passo 4: ande pelo app antes de escrever
 
-**`.feature-video-studio/tmp/record_feature.ts`**, uma entrada em `recordScenes` por cena demo, com os mesmos ids (grava até 4 cenas em paralelo; use `{ page, rec }` do callback, nunca o `rec` de fora):
+Não escreva o roteiro só pelo código. Ande pelo caminho de cada critério e anote os nomes, os valores e as quantidades que a tela mostra.
 
-```ts
-import { SceneRecorder, waitForHttp } from "../scripts/playwright_helpers";
-
-const APP = "http://localhost:3000"; // appUrl do storyboard
-
-async function main(): Promise<void> {
-  if (!(await waitForHttp(APP, 90_000))) throw new Error(`App não respondeu em ${APP}`);
-  const rec = new SceneRecorder();
-  try {
-    // Login de teste (se precisar), feito UMA vez fora da gravação:
-    // await rec.loginOnce(async (page) => { await page.goto(`${APP}/login`); /* ... */ });
-
-    await rec.recordScenes([
-      ["ca-01", async ({ page, rec }) => {
-        await rec.goto(`${APP}/checkout`);
-        await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "botão Finalizar pedido");
-        const erro = page.getByRole("alert").filter({ hasText: "CPF" });
-        await rec.assertVisible(erro, { hasText: "CPF" }); // prova real ANTES de marcar
-        await rec.beat(); // o resultado já está na tela: começa o trecho depois do "|"
-        await rec.markEvent(erro, "error_shown", "Validação de CPF");
-      }],
-      ["ca-02", async ({ page, rec }) => {
-        await rec.goto(`${APP}/checkout`);
-        const outro = page.getByLabel("Entregar em outro endereço");
-        await rec.humanClick(outro, "Entregar em outro endereço");
-        const campo = page.getByLabel("Endereço de entrega");
-        await rec.assertVisible(campo);
-        await rec.beat();
-        await rec.markEvent(campo, "field_appeared", "Campo condicional exibido");
-        await rec.beat();
-        await rec.humanType(campo, "Rua das Flores, 123", "Endereço de entrega");
-        await rec.beat(); // "desmarcando...": antes da ação que o trecho descreve
-        await rec.humanClick(outro, "Entregar em outro endereço");
-        await rec.markEvent(campo, "field_disappeared", "Campo ocultado", undefined, { boxFrom: page.locator("form") });
-      }],
-      ["ca-03", async ({ page, rec }) => {
-        await rec.goto(`${APP}/checkout`);
-        await rec.humanType(page.getByLabel("CPF"), "123.456.789-09", "CPF");
-        await rec.beat(); // um passo por trecho: agora a fala diz onde clicar
-        await rec.humanClick(page.getByRole("button", { name: "Finalizar pedido" }), "botão Finalizar pedido");
-        await rec.beat();
-        await rec.markEvent(page.getByRole("progressbar"), "loading_start", "Processando");
-        const ok = page.getByRole("status").filter({ hasText: "confirmado" });
-        await rec.assertVisible(ok, { hasText: "confirmado" });
-        await rec.beat();
-        await rec.markEvent(ok, "success_shown", "Pedido confirmado");
-      }],
-    ]);
-  } finally {
-    await rec.close();
-  }
-}
-
-main().catch((err) => { console.error(err); process.exit(1); });
+```bash
+node <FV> run look http://localhost:3000 "Cadastros" "Tabelas de preços" "Código=215" "Filtrar"
 ```
 
-Cenas que dependem de dados criados por outra cena no servidor (ex.: editar o registro que a cena anterior cadastrou) são a exceção: grave-as com `rec.recordScene(id, fn)`, uma após a outra (essas são sempre regravadas). Escreva cada entrada de `recordScenes` por extenso (`["ca-01", async ...]`), sem montar a lista em laço: é assim que a skill sabe qual cena mudou e reaproveita as outras.
+Cada argumento é um clique pelo nome, `Campo=valor` para preencher, `tecla:Enter` ou `espera:texto`, para um resultado que demora. O comando lista tudo que há em cada tela e guarda um print em `.feature-video-studio/tmp/olhar/`. Um item marcado como `recolhido` só pode ser clicado depois de abrir o grupo dele. Os cliques são de verdade: não confirme aqui uma ação que não dá para desfazer.
 
-O texto de `humanClick`/`humanType` aparece na tela depois de "Clique:" ou "Digite:": use o nome que está escrito no botão, menu ou campo ("menu Cadastros", "botão Filtrar").
+Se o sistema pede login, há dois caminhos:
 
-Eventos: `error_shown`, `field_appeared`, `field_disappeared`, `loading_start`/`loading_end`, `success_shown`, `highlight`. Cada critério precisa de pelo menos um evento de prova com elemento visível (vira destaque no vídeo e print). Para gravar o Passo 4, não é preciso mexer em `src/` nem ler outras skills.
+- usuário e senha de teste: peça que a pessoa defina uma variável de ambiente e use `"Usuário=ana" "Senha=env:APP_SENHA" "Entrar"`;
+- SSO ou segundo fator: rode `node <FV> run login <endereço>`, peça que a pessoa entre e feche a janela. As próximas gravações usam essa sessão.
 
-**Velocidade (já automática, não mexa):** narração e gravação andam ao mesmo tempo, até 4 cenas são gravadas em paralelo e o FFmpeg (instalado pela skill) monta as cenas em paralelo. No `run all`, cena cujo código e cujo app não mudaram não é regravada, e fala que não mudou não é refeita.
+## Passo 5: roteiro
 
-**Ritmo e câmera (já automáticos, não mexa):**
-- Antes de cada ação a tela para no alvo destacado enquanto a voz explica, e há um respiro entre os trechos. Tela parada (espera, servidor respondendo) é encurtada sozinha, então não use `rec.pause()` nem `holdMs` para "dar tempo": se está corrido, falta fala explicando o passo.
-- **Câmera fixa, tela sempre inteira (sem zoom):** o gravador não aproxima nunca; `zoomScale` é ignorado (mesmo se você passar). A prova aparece com borda colorida + badge no elemento, sem mexer no enquadramento.
-- Carregamento de página (tela branca, esqueleto) sai sozinho do vídeo. Navegue e aja sempre pelos métodos do `rec`.
-- Preparação que não interessa a quem assiste (encher o carrinho, recriar dados, devolver cenário, cálculo demorado), inclusive logo depois do `goto`: `await rec.offCamera(async () => { ... })`. Não narre o que está fora do vídeo.
+Leia [references/roteiro.md](references/roteiro.md) e escreva `.feature-video-studio/tmp/roteiro.ts`:
 
-## Passo 5: gerar
+```ts
+import { video } from "../scripts/video";
 
-`node .feature-video-studio/scripts/fv.mjs run all`
+export default video({
+  title: "Tabela de preços por operadora de saúde",
+  app: "http://localhost:3000",
+  before: "toda consulta era cobrada pela tabela particular da clínica",
+  after: "a tabela vinculada à operadora do paciente vence a particular",
+  goal: "cobrar o valor certo de cada operadora, sem ajuste manual",
+  criteria: [
+    {
+      id: "ca-01",
+      name: "A tabela da operadora vence a tabela particular",
+      why: "Quando a operadora do paciente tem uma tabela que cobre o exame, o cálculo deve usar essa tabela, e não a particular.",
+      steps: [
+        { say: "No menu Cadastros, eu abro Tabelas de preços.", do: (t) => t.menu("Cadastros", "Tabelas de preços") },
+        {
+          say: "Digito 215 no campo Código e clico em Filtrar.",
+          do: async (t) => {
+            await t.type(t.page.getByLabel("Código"), "215");
+            await t.click(t.page.getByRole("button", { name: "Filtrar" }));
+          },
+          show: (page) => page.getByRole("row", { name: "215" }),
+          has: "215",
+        },
+        {
+          say: "Abro a tabela 215, e o painel de operadoras vinculadas lista a Alfa Saúde e a Beta Vida.",
+          do: (t) => t.click(t.page.getByRole("link", { name: "Editar tabela 215" })),
+          show: (page) => page.locator("#operadoras"),
+          has: ["Alfa Saúde", "Beta Vida"],
+        },
+      ],
+    },
+  ],
+});
+```
 
-Termina a narração (se já começou no Passo 4, só espera) **e** grava ao mesmo tempo; depois faz os prints e, em paralelo, sincroniza e monta o MP4 Full HD conferindo todos os quadros. Termina com `VIDEO PRONTO` e o tempo de cada etapa. Um vídeo de 4 minutos sai em poucos minutos: se passar disso, olhe qual etapa demorou nessa linha antes de tentar outra coisa.
+Cada passo é uma frase (`say`) e o que acontece enquanto ela é dita. `do` faz a ação, `show` aponta a prova que fica destacada, e `has` diz o texto que a prova precisa conter. Um passo que só mostra o que já está na tela não tem `do`. A voz lê sozinha o título, o antes, o agora e o objetivo. Em cada critério, ela lê "Critério 1:" com o nome e depois o motivo.
 
-Cada etapa confere o próprio resultado e diz tudo que está errado **de uma vez**. Corrija a lista inteira e rode `run all` de novo; só o que mudou é refeito.
+Como escrever as frases:
 
-- **Gravação falhou:** uma cena com problema não derruba as outras. No fim sai a lista completa (assert, `rec.beat()` a mais ou a menos, prova sem elemento na tela), com `tmp/raw/<id>.error.png` de cada falha. Corrija todas no script e rode `run all`. `FV_HEADED=1` mostra o navegador.
-- Mudaram os **dados** do app (banco, seed) e não o código: rode `run record` antes, que sempre regrava tudo (`FV_ONLY=<id>` limita a uma cena; no PowerShell `$env:FV_ONLY="<id>"`).
-- **O `sync` é rígido: qualquer problema abaixo FALHA e não gera vídeo.** Corrija e rode `run all` de novo:
-  - *N trechos e M rec.beat()* → acerte a quantidade (um `rec.beat()` por `|`);
-  - *tela sem fala (mais de 2s)* → fale mais naquele trecho (quebre em mais `|` + `rec.beat()`) ou tire a preparação com `rec.offCamera()`;
-  - *acaba sem pontuação* → ponha o `|` depois de vírgula/ponto;
-  - *N ações num trecho* → dê um trecho (`|` + `rec.beat()`) para cada passo;
-  - *sem `|`* → divida a narração em trechos;
-  - *sem evento de prova* ou *sem boundingBox* → corrija o script (`assertVisible` + `markEvent` no elemento real);
-  - *critérios sem cena demo* → grave-os (nunca `--allow-uncovered` na entrega).
-- Erro do `tts` com lista logo no começo: é o storyboard (falta `before`/`after` ou `opening`, fala curta ou longa demais, trecho sem pontuação, critério sem cena etc.). Corrija antes de gravar.
-- `AVISO ... a fala nao bateu com o roteiro`: a voz errou uma palavra ou um número três vezes; reescreva aquele trecho com outras palavras.
-- Mudou só o texto: `run all` de novo (só o áudio da cena alterada é refeito).
-- `AVISO: a gravacao do app muda e volta em menos de 0,2s`: olhe o instante indicado; se não for do próprio app, regrave a cena.
+- Escreva como quem apresenta: "No menu Cadastros, eu abro Tabelas de preços." Uma a três ações por frase, até 150 letras.
+- Diga o nome do que é clicado, como está escrito na tela. O clique acontece quando a voz diz esse nome.
+- Escreva números em algarismos, como a tela mostra: "R$ 1.250,90", "-5%", "parcela 3/12", "20/05/2026". A voz lê por extenso.
+- Frase que afirma um resultado ("aparece", "mostra", "bloqueia") precisa de `show` com `has`, ou de `gone` quando algo some.
+- Não repita a mesma frase no critério. Na segunda vez, diga "Volto ao menu Cadastros e abro...".
+- Para um estado que passa logo, como "Enviando..." ou "Carregando...", use `brief: true` no passo que clica. O vídeo para nesse instante enquanto a voz fala.
+- Termine cada critério com a prova do resultado.
 
-**Antes de entregar, assista por amostragem:** extraia um quadro logo depois do início de cada trecho (tempos em `out/feature-demo.srt`; o caminho do FFmpeg está em `ffmpeg` no `fv.mjs info`) e confirme que a tela já mostra o que a fala diz.
+O comando confere números, nomes, quantidades e textos entre aspas, mas não entende verbo. Antes de gerar, releia cada frase e confirme que a tela mostra mesmo o que ela afirma: "recalcula", "bloqueia", "fica gravado".
 
-**Responda ao usuário** com: caminho do MP4 (e do `.srt` e de `out/prints`), duração, critérios comprovados (id → cena → evento), a voz usada e avisos.
+## Passo 6: gerar
+
+Rode `node <FV> run all`. Se o comando parar com uma lista de problemas, corrija **todos** no roteiro e rode de novo. Se a mensagem for `ERRO INTERNO da skill`, não mude o roteiro: mostre as linhas ao usuário. Só o que mudou é refeito. A explicação de cada mensagem está em [references/roteiro.md](references/roteiro.md#mensagens-e-correções).
+
+Não contorne uma mensagem com uma frase vaga nem com `offscreen`. Se a tela não mostra o que o critério pede, vá até a tela que mostra. Se ela não existe, é bug: relate.
+
+## Passo 7: confira com os próprios olhos
+
+`VIDEO PRONTO` quer dizer que as conferências automáticas passaram. Antes de entregar, abra **todas** as imagens de `auditoria/`. `cartoes.jpg` traz a abertura, os nomes dos critérios e o encerramento: compare os textos com a fonte dos critérios. As outras trazem um quadro por passo, na ordem do vídeo. Confira:
+
+- cada quadro mostra o que a frase embaixo dele diz;
+- quem nunca viu o sistema entende como se chegou ali;
+- o critério foi provado, e não só visitado;
+- não aparece dado pessoal real, senha ou erro que não faz parte do critério.
+
+Se algo estiver errado, corrija o roteiro e rode `run all` de novo.
+
+## Passo 8: responda
+
+Informe o caminho do MP4, a duração, a voz usada, cada critério com o instante em que começa e o que foi provado, o caminho de `prints/` e as linhas `atenção` do resultado. Diga também o que ficou de fora e por quê.
 
 ## Quando parar e perguntar
 
-- O app não sobe, exige segredos ou falta login de teste.
-- Um critério depende de algo externo (pagamento real, e-mail): pergunte se pode simular só aquela chamada (`page.route`) e diga isso no vídeo.
-- Um critério falha no app real: relate como bug, sem vídeo de "validado".
-- `install-system` só com permissão do usuário.
+- O app não abre, ou falta login ou dado de teste.
+- Um critério falha no app real.
+- Um critério depende de algo de fora, como pagamento ou e-mail. Pergunte antes de simular. Se for simulado, por você ou pelo próprio app, diga isso no `why` do critério.
+- A gravação mudaria dados de um ambiente que outras pessoas usam.

@@ -1,10 +1,2 @@
-# Dependencias isoladas do estudio /feature-video
-node_modules/
-.venv/
-.pydeps/
-__pycache__/
-.fv-state.json
-
-# Artefatos temporarios e saidas
-tmp/
-out/
+# Pasta de trabalho da skill /feature-video: nada daqui vai para o git do projeto.
+*

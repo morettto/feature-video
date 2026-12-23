@@ -1,335 +1,239 @@
 /**
- * render.ts - manifesto -> out/feature-demo.mp4 (1920x1080, 30fps, H.264 CRF 15, AAC 192k).
+ * render.ts - manifesto -> out/<feature>/<feature>.mp4 (1920x1080, 30 quadros por segundo, H.264, AAC).
  *
- *  1. O Chromium desenha so o que MUDA: cada faixa (frames.ts) vira uma folha PNG com um quadradinho por estado.
- *  2. O FFmpeg monta cada cena em YUV: `crop` escolhe o quadradinho de cada quadro, `xstack` junta o clipe e os
- *     ladrilhos opacos (so copia memoria) e um unico `overlay` poe o que tem transparencia. (Encadear `overlay`
- *     para tudo custava 3x mais: ele converte a entrada para YUV com alfa em todo quadro.) Cenas em paralelo.
- *  3. As cenas sao emendadas sem recodificar, com o audio. Por isso `-bf 0`: com quadros B a emenda perdia o
- *     tempo de um quadro por cena e a imagem adiantava em relacao a fala.
+ *  1. O Chromium desenha cada ESTADO do quadro uma vez só (canvas.ts). Estado repetido não é redesenhado.
+ *  2. O FFmpeg monta cada trecho: `concat` põe cada imagem pelo tempo dela e `xstack` junta app, legenda e canhoto.
+ *     Só o mouse e as marcações passam por `overlay`, que é a parte cara. Trechos em paralelo, sem lotar o computador.
+ *  3. Os trechos são emendados sem recodificar, com a voz. Por isso `-bf 0`: com quadros B a emenda perde o tempo de
+ *     um quadro por trecho e a imagem adianta em relação à fala.
  *
- * Todo quadro e conferido: piscada durante a codificacao, instante exato no arquivo final.
+ * Trecho que não mudou é reaproveitado. No fim, o instante de cada quadro do arquivo é conferido.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { chromium, type Browser, type CDPSession, type Page } from "playwright";
-import { applyBrand, THEME, type ManifestScene, type RenderManifest } from "../src/types";
-import { backdrop, cardLanes, cardSettledFrame, CLIP, demoBackdrop, demoLanes, FPS, H, introCard, outroCard, sceneStarts, W, type Lane, type Rect } from "../src/frames";
-import { CHECK_H, CHECK_W, FlickerCheck } from "./flicker";
-import { ffmpeg, limiter } from "./media";
+import { APP, bend, BODY, CANVAS, CAPTIONS, caption, criterionCard, criterionIndex, CURSOR, cursorSheet, introCard, notes, notices, outroCard, rail, RAIL } from "../src/frames";
+import { FPS, SCALE, type Chapter, type Manifest, type Move } from "../src/types";
+import { Canvas } from "./canvas";
+import { AUDIO_HZ, ffmpeg, limiter, sumExpr, workersFor } from "./media";
+import { delivered, RAW, STUDIO, TMP } from "./video";
 
-const STUDIO = path.resolve(__dirname, "..");
-const TMP = path.join(STUDIO, "tmp", "render");
-const OUT = path.join(STUDIO, "out", "feature-demo.mp4");
-const AUDIO_HZ = 48000;
-/** Altura maxima de uma folha: abaixo do limite de textura do Chromium em qualquer PC. */
-const SHEET_MAX_H = 8000;
-
-const CPUS = os.cpus().length;
-const ENCODERS = Number(process.env.FV_RENDER_WORKERS) || Math.max(1, Math.min(6, Math.floor(CPUS / 4)));
-const X264_THREADS = Math.max(2, Math.min(4, Math.floor(CPUS / ENCODERS)));
-const PAGES = Math.max(1, Math.min(4, Math.floor(CPUS / 4)));
-/** RGB do navegador -> YUV padrao de video HD (BT.709, faixa limitada). */
+const PARTS = path.join(TMP, "trechos");
+/** Com a leitura em uma tarefa e o x264 em duas, cada montagem usa perto de 3 núcleos, que é o que workersFor conta. */
+const ONE_THREAD = ["-threads", "1"];
+const IMAGES = [...ONE_THREAD, "-f", "concat", "-safe", "0", "-i"];
+/** Cores do navegador para o padrão de vídeo HD (BT.709, faixa limitada). O JPEG da gravação vem em BT.601. */
 const TO_YUV = "scale=out_color_matrix=bt709:out_range=tv,format=";
+const JPEG_TO_YUV = `scale=${APP.width}:${APP.height}:flags=lanczos:in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p`;
 const COLOR_TAGS = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
 
-/* ------------------------------------------------------------------ */
-/* Chromium: HTML -> PNG                                               */
-/* ------------------------------------------------------------------ */
-
-interface Canvas { browser: Browser; page: Page; cdp: CDPSession }
-
-function pageHtml(): string {
-  const font = fs.readFileSync(path.join(STUDIO, "node_modules", "@fontsource-variable", "inter", "files", "inter-latin-wght-normal.woff2")).toString("base64");
-  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>
-@font-face{font-family:"Inter Variable";font-weight:100 900;font-style:normal;src:url(data:font/woff2;base64,${font}) format("woff2")}
-html,body{margin:0;padding:0;background:transparent;font-family:"Inter Variable",Inter,"Segoe UI",Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}*{box-sizing:border-box}
-.fundo,.fundo-cartao{position:absolute;inset:0;background:0 0/${W}px ${H}px no-repeat}
-</style></head><body><div id="root"></div></body></html>`;
-}
-
-/** Um navegador por pagina: dentro do mesmo processo o Chromium serializa as capturas. */
-async function openCanvas(html: string): Promise<Canvas> {
-  const browser = await chromium.launch({
-    executablePath: process.env.FV_CHROMIUM_EXECUTABLE || undefined,
-    channel: process.env.FV_BROWSER_CHANNEL || undefined,
-    args: ["--disable-checker-imaging"], // nunca captura antes de a imagem de fundo estar decodificada
-  });
-  const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
-  const page = await context.newPage();
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
-  await page.setContent(html, { waitUntil: "load" });
-  // todos os pesos da fonte antes do primeiro desenho: nenhum estado sai com outra letra
-  await page.evaluate(() => Promise.all(["400", "500", "600", "650", "700", "800"].map((w) => document.fonts.load(`${w} 40px "Inter Variable"`, "Ação ÁÉÍÓÚ ãõç 0123"))));
-  return { browser, page, cdp };
-}
-
-/** Guarda um fundo pronto como imagem: os gradientes sao desenhados uma vez so, nao a cada estado. */
-async function setBackground(c: Canvas, className: string, png: string): Promise<void> {
-  await c.page.evaluate(
-    async ([name, url]) => {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      document.head.append(Object.assign(document.createElement("style"), { textContent: `.${name}{background-image:url(${url})}` }));
-    },
-    [className, `data:image/png;base64,${fs.readFileSync(png).toString("base64")}`],
-  );
-}
-
-async function draw(c: Canvas, html: string, w: number, h: number, out: string): Promise<void> {
-  await c.page.evaluate((inner) => {
-    document.getElementById("root")!.innerHTML = inner;
-  }, html);
-  const capture = () =>
-    c.cdp.send("Page.captureScreenshot", {
-      format: "png",
-      optimizeForSpeed: true,
-      captureBeyondViewport: w > W || h > H,
-      clip: { x: 0, y: 0, width: w, height: h, scale: 1 },
-    });
-  const shot = await capture().catch(capture); // com o PC lotado o Chromium as vezes recusa a primeira
-  await fs.promises.writeFile(out, Buffer.from(shot.data, "base64"));
-}
+const sha = (...parts: string[]) => crypto.createHash("sha1").update(parts.join("\0")).digest("hex").slice(0, 16);
 
 /* ------------------------------------------------------------------ */
-/* Faixa -> folha de estados                                           */
+/* Faixas: uma imagem por estado, cada uma pelo tempo dela              */
 /* ------------------------------------------------------------------ */
 
-interface Sheet {
-  file: string;
-  rect: Rect;
-  alpha: boolean;
-  rows: number;
-  /** Quadros em que a faixa passa para o proximo estado. */
-  changes: number[];
-}
+interface Lane { file: string; frames: number }
+type Piece = { file: string; frames: number };
 
-async function drawSheet(c: Canvas, lane: Lane, frames: number, file: string): Promise<Sheet> {
-  const cells: string[] = [];
-  const changes: number[] = [];
+/** Junta quadros iguais seguidos. */
+function runs<T>(frames: number, at: (f: number) => T): { value: T; frames: number }[] {
+  const out: { value: T; frames: number }[] = [];
   for (let f = 0; f < frames; f++) {
-    const html = lane.html(f);
-    if (f > 0 && html === cells[cells.length - 1]) continue;
-    if (f > 0) changes.push(f);
-    cells.push(html);
-  }
-  const { x, y, w, h } = lane.rect;
-  const rows = Math.min(cells.length, Math.max(1, Math.floor(SHEET_MAX_H / h)));
-  const cols = Math.ceil(cells.length / rows);
-  const body = cells
-    .map((html, i) => {
-      const at = `left:${Math.floor(i / rows) * w}px;top:${(i % rows) * h}px`;
-      const bg = lane.alpha ? "" : `<div class="fundo"></div>`;
-      return `<div style="position:absolute;${at};width:${w}px;height:${h}px;overflow:hidden"><div style="position:absolute;left:${-x}px;top:${-y}px;width:${W}px;height:${H}px">${bg}${html}</div></div>`;
-    })
-    .join("");
-  await draw(c, body, cols * w, rows * h, file);
-  return { file, rect: lane.rect, alpha: lane.alpha, rows, changes };
-}
-
-/* ------------------------------------------------------------------ */
-/* FFmpeg: uma cena                                                    */
-/* ------------------------------------------------------------------ */
-
-/** Imagem parada -> video infinito a 30 fps. */
-const still = (pix: string) => `${TO_YUV}${pix},loop=-1:1:0,settb=1/${FPS},setpts=N`;
-
-/** a+b+c... em arvore: o FFmpeg recusa expressao com mais de ~100 niveis, e a soma em fila gasta um por termo. */
-export const sumExpr = (terms: string[]): string =>
-  terms.length <= 2 ? terms.join("+") || "0" : `(${sumExpr(terms.slice(0, terms.length >> 1))})+(${sumExpr(terms.slice(terms.length >> 1))})`;
-
-function sheetFilter(input: number, s: Sheet, label: string): string {
-  const { w, h } = s.rect;
-  const i = sumExpr(s.changes.map((f) => `gte(n,${f})`));
-  return `[${input}:v]${still(s.alpha ? "yuva420p" : "yuv420p")},crop=${w}:${h}:'${w}*floor((${i})/${s.rows})':'${h}*mod(${i},${s.rows})'[${label}]`;
-}
-
-/**
- * Clipe no tempo da cena. O app roda em velocidade real; onde a fala precisa, o quadro fica parado: cada
- * espera so empurra os quadros seguintes, e o `fps` repete o ultimo no buraco.
- */
-export function clipTiming(scene: ManifestScene): string {
-  const map = scene.timeMap ?? [];
-  let offset = Math.round((map[0]?.out ?? 0) * FPS) - Math.round((map[0]?.src ?? 0) * FPS);
-  const terms = ["N", String(offset)];
-  for (let i = 2; i < map.length; i += 2) {
-    const src = Math.round(map[i].src * FPS);
-    const hold = Math.round(map[i].out * FPS) - src - offset;
-    if (hold <= 0) continue;
-    terms.push(`${hold}*gt(N,${src})`);
-    offset += hold;
-  }
-  return `settb=1/${FPS},setpts='${sumExpr(terms)}',fps=${FPS}:start_time=0`;
-}
-
-interface Visual { inputs: string[]; clip: string; sheets: Sheet[] }
-
-async function encodeScene(v: Visual, frames: number, startFrame: number, totalFrames: number, out: string): Promise<FlickerCheck> {
-  const filters = [`[0:v]${v.clip},tpad=stop=-1:stop_mode=clone[clip]`, ...v.sheets.map((s, i) => sheetFilter(i + 1, s, `s${i}`))];
-  const tiles = v.sheets.map((s, i) => ({ s, label: `[s${i}]` })).filter((t) => !t.s.alpha);
-  let last = "[clip]";
-  if (tiles.length) {
-    const layout = [CLIP, ...tiles.map((t) => t.s.rect)].map((r) => `${r.x}_${r.y}`).join("|");
-    filters.push(`[clip]${tiles.map((t) => t.label).join("")}xstack=inputs=${tiles.length + 1}:layout=${layout}[tela]`);
-    last = "[tela]";
-  }
-  v.sheets.forEach((s, i) => {
-    if (!s.alpha) return;
-    filters.push(`${last}[s${i}]overlay=${s.rect.x}:${s.rect.y}[o${i}]`);
-    last = `[o${i}]`;
-  });
-  const accent = /^#[0-9a-f]{6}$/i.test(THEME.indigo) ? `0x${THEME.indigo.slice(1)}` : "0x6366F1";
-  filters.push(
-    `${last}drawbox=x=0:y=${H - 4}:w='max(2,(${startFrame}+t*${FPS})*iw/${totalFrames})':h=4:color=${accent}:t=fill,split[enc][chk]`,
-    `[chk]scale=${CHECK_W}:${CHECK_H}:flags=area,format=gray[mini]`,
-  );
-  const check = new FlickerCheck();
-  await ffmpeg(
-    [
-      // setts: o ultimo quadro as vezes saia do filtro com duracao zero e o MP4 o escondia na emenda.
-      ...v.inputs, ...v.sheets.flatMap((s) => ["-i", s.file]),
-      "-filter_complex", filters.join(";"),
-      "-map", "[enc]", "-frames:v", String(frames), "-c:v", "libx264", "-threads", String(X264_THREADS), "-preset", "veryfast", "-crf", "15", "-bf", "0", "-pix_fmt", "yuv420p", ...COLOR_TAGS, "-bsf:v", `setts=duration=1/(${FPS}*TB)`, out,
-      "-map", "[mini]", "-frames:v", String(frames), "-c:v", "rawvideo", "-f", "rawvideo", "pipe:1",
-    ],
-    check.push,
-  );
-  if (check.count !== frames) throw new Error(`cena com ${check.count} quadros, esperado ${frames}`);
-  return check;
-}
-
-/* ------------------------------------------------------------------ */
-/* Audio                                                               */
-/* ------------------------------------------------------------------ */
-
-/** Fala da cena no tempo certo, com o tamanho exato da cena (PCM: emendar nao desloca nada). */
-async function sceneAudio(scene: ManifestScene): Promise<Buffer> {
-  const out = Buffer.alloc(Math.round((scene.durationInFrames * AUDIO_HZ) / FPS) * 2);
-  const chunks: Buffer[] = [];
-  await ffmpeg(["-i", path.join(STUDIO, scene.audio), "-ac", "1", "-ar", String(AUDIO_HZ), "-f", "s16le", "pipe:1"], (c) => chunks.push(c));
-  const pcm = Buffer.concat(chunks);
-  const at = (sec: number) => Math.round(sec * AUDIO_HZ) * 2;
-  for (const s of scene.audioSegments ?? [{ atSec: 0, fromSec: 0, toSec: scene.audioDurationSec }]) {
-    pcm.copy(out, Math.min(out.length, at(s.atSec)), Math.min(pcm.length, at(s.fromSec)), Math.min(pcm.length, at(s.toSec)));
+    const value = at(f);
+    const last = out[out.length - 1];
+    if (last && last.value === value) last.frames++;
+    else out.push({ value, frames: 1 });
   }
   return out;
 }
 
-/** O quadro N do arquivo final tem de estar em N/30 s: qualquer desvio na emenda tira a fala do lugar. */
-async function checkTiming(totalFrames: number): Promise<void> {
+/** `option framerate`: sem ela o FFmpeg arredonda o tempo de cada imagem para 1/25 s e engole quadros da rolagem. */
+function writeLane(name: string, pieces: Piece[]): Lane {
+  const file = path.join(PARTS, `${name}.txt`);
+  const quote = (f: string) => f.split(path.sep).join("/").replace(/'/g, "'\\''");
+  fs.writeFileSync(file, `ffconcat version 1.0\n${pieces.map((p) => `file '${quote(p.file)}'\noption framerate ${FPS}\nduration ${(p.frames / FPS).toFixed(6)}`).join("\n")}\n`);
+  return { file, frames: pieces.reduce((n, p) => n + p.frames, 0) };
+}
+
+async function drawn(canvas: Canvas, name: string, frames: number, size: { width: number; height: number }, html: (f: number) => string): Promise<Lane> {
+  const states = runs(frames, html);
+  const files = await Promise.all(states.map((s) => canvas.draw(s.value, size.width, size.height)));
+  return writeLane(name, states.map((s, i) => ({ file: files[i], frames: s.frames })));
+}
+
+/** Entrada de uma faixa: imagens -> vídeo de 30 quadros por segundo. O último estado fica até o fim. */
+const lane = (input: number, convert: string, label: string) => `[${input}:v]${convert},fps=${FPS},tpad=stop=-1:stop_mode=clone[${label}]`;
+
+/* ------------------------------------------------------------------ */
+/* Mouse                                                               */
+/* ------------------------------------------------------------------ */
+
+/** Posição do mouse (px do vídeo) em função do quadro `n`: a mesma conta de mouseAt (frames.ts). */
+export function mouseExpr(moves: Move[], axis: "x" | "y"): string {
+  const terms = [String((axis === "x" ? moves[0].x1 : moves[0].y1) * SCALE)];
+  for (const m of moves.slice(1)) {
+    if (m.x0 === m.x1 && m.y0 === m.y1) continue; // só trocou de formato
+    const d = (axis === "x" ? m.x1 - m.x0 : m.y1 - m.y0) * SCALE;
+    const b = bend(m)[axis] * SCALE;
+    terms.push(`(0*st(0,clip((n-${m.from - 1})/${m.to - m.from},0,1))+0*st(1,ld(0)*ld(0)*ld(0)*(10-15*ld(0)+6*ld(0)*ld(0)))+${d.toFixed(3)}*ld(1)+${b.toFixed(3)}*sin(PI*ld(1)))`);
+  }
+  return sumExpr(terms);
+}
+
+/** Qual desenho da folha do cursor aparece em cada quadro. */
+function cursorCell(moves: Move[], clicks: number[]): { col: string; row: string } {
+  const half = (axis: "x" | "y") => `floor(mod(${mouseExpr(moves, axis)},2)*2)`;
+  const wave = sumExpr(clicks.map((c) => `between(n,${c},${c + CURSOR.ripple - 1})*(${CURSOR.sub * CURSOR.sub}+n-${c})`));
+  const row = sumExpr(moves.map((m, i) => ({ m, until: moves[i + 1]?.from ?? 1e9 })).filter(({ m }) => m.pointer !== "default").map(({ m, until }) => `between(n,${m.to - 1},${until - 1})*${CURSOR.shapes.indexOf(m.pointer)}`));
+  return { col: `if(${wave},${wave},${half("x")}+${CURSOR.sub}*${half("y")})`, row };
+}
+
+/* ------------------------------------------------------------------ */
+/* Trechos                                                             */
+/* ------------------------------------------------------------------ */
+
+interface Part { name: string; frames: number; key: string; inputs: string[]; filters: string[] }
+
+const x264 = ["-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "16", "-bf", "0", "-g", "150", "-pix_fmt", "yuv420p", ...COLOR_TAGS];
+
+async function cardPart(canvas: Canvas, m: Manifest, c: Chapter): Promise<Part> {
+  const index = criterionIndex(m, c);
+  const body = (f: number) => (c.kind === "intro" ? introCard(m, c.cues, f) : c.kind === "outro" ? outroCard(m, f) : criterionCard(m, index, c.cues, f));
+  const [left, right] = await Promise.all([drawn(canvas, `${c.id}.cartao`, c.card, BODY, body), drawn(canvas, `${c.id}.canhoto`, c.card, RAIL, () => rail(m, index))]);
+  return {
+    name: `${c.id}.cartao`, frames: c.card, key: sha(...[left, right].map((l) => fs.readFileSync(l.file, "utf8"))),
+    inputs: [left, right].flatMap((l) => [...IMAGES, l.file]),
+    filters: [lane(0, `${TO_YUV}yuv420p`, "a"), lane(1, `${TO_YUV}yuv420p`, "b"), "[a][b]hstack[tela]"],
+  };
+}
+
+async function appPart(canvas: Canvas, m: Manifest, c: Chapter): Promise<Part> {
+  const d = c.demo!;
+  const frames = c.frames - c.card;
+  const index = criterionIndex(m, c);
+  const text = (f: number) => {
+    const k = Math.max(0, c.captions.findLastIndex((x) => x.from - c.card <= f));
+    return caption(c.captions[k].text, k + 1, c.captions.length, d.urls.findLast((u) => u.at <= f)!.url, notices(d, f));
+  };
+  const app = writeLane(`${c.id}.app`, runs(frames, (f) => d.source[f]).map((r) => ({ file: path.join(RAW, c.id, `${r.value}.jpg`), frames: r.frames })));
+  const [marks, words, stub, cursor] = await Promise.all([
+    drawn(canvas, `${c.id}.marcas`, frames, APP, (f) => notes(d, f)),
+    drawn(canvas, `${c.id}.legenda`, frames, CAPTIONS, text),
+    drawn(canvas, `${c.id}.canhoto-app`, frames, RAIL, () => rail(m, index)),
+    canvas.draw(cursorSheet(), (CURSOR.sub ** 2 + CURSOR.ripple) * CURSOR.cell, CURSOR.shapes.length * CURSOR.cell),
+  ]);
+  const busy = runs(frames, (f) => notes(d, f) !== "").reduce<{ at: number; out: string[] }>((s, r) => {
+    if (r.value) s.out.push(`between(n,${s.at},${s.at + r.frames - 1})`);
+    return { at: s.at + r.frames, out: s.out };
+  }, { at: 0, out: [] }).out;
+  const { col, row } = cursorCell(d.moves, d.clicks);
+  const S = CURSOR.cell;
+  const spot = (axis: "x" | "y") => `2*floor((${mouseExpr(d.moves, axis)})/2)-${S / 2}`;
+  const lanes = [app, marks, words, stub];
+  return {
+    name: `${c.id}.app`, frames, key: sha(...lanes.map((l) => fs.readFileSync(l.file, "utf8")), cursor, JSON.stringify([d.moves, d.clicks]), String(fs.statSync(path.join(RAW, `${c.id}.json`)).mtimeMs)),
+    inputs: [...lanes.flatMap((l) => [...IMAGES, l.file]), ...ONE_THREAD, "-i", cursor],
+    filters: [
+      lane(0, JPEG_TO_YUV, "app"),
+      lane(1, `${TO_YUV}yuva420p`, "marcas"),
+      lane(2, `${TO_YUV}yuv420p`, "legenda"),
+      lane(3, `${TO_YUV}yuv420p`, "canhoto"),
+      `[4:v]${TO_YUV}yuva420p,loop=-1:1:0,settb=1/${FPS},setpts=N,crop=${S}:${S}:'${S}*(${col})':'${S}*(${row})'[mouse]`,
+      `[app][marcas]overlay=enable='${sumExpr(busy)}'[a]`,
+      `[a][mouse]overlay=x='${spot("x")}':y='${spot("y")}'[b]`,
+      `[b][legenda][canhoto]xstack=inputs=3:layout=0_0|0_${CAPTIONS.y}|${RAIL.x}_0[tela]`,
+    ],
+  };
+}
+
+async function encode(p: Part, file: string): Promise<void> {
+  const script = path.join(PARTS, `${p.name}.filtro`);
+  fs.writeFileSync(script, p.filters.join(";\n"));
+  // setts: o último quadro às vezes sai do filtro com duração zero e o MP4 o esconde na emenda
+  const written = await ffmpeg([...p.inputs, "-/filter_complex", script, "-map", "[tela]", "-frames:v", String(p.frames), ...x264, "-bsf:v", `setts=duration=1/(${FPS}*TB)`, `${file}.parte.mp4`]);
+  if (written !== p.frames) throw new Error(`${p.name}: ${written} quadros, esperava ${p.frames}`);
+  fs.renameSync(`${file}.parte.mp4`, file);
+}
+
+/* ------------------------------------------------------------------ */
+/* Arquivo final                                                       */
+/* ------------------------------------------------------------------ */
+
+/** O quadro N do arquivo tem de estar em N/30 s: qualquer desvio na emenda tira a fala do lugar. */
+async function checkTiming(video: string, totalFrames: number): Promise<void> {
   const chunks: Buffer[] = [];
-  await ffmpeg(["-i", OUT, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "pipe:1"], (c) => chunks.push(c));
-  const lines = Buffer.concat(chunks).toString().split("\n");
-  const [num, den] = lines.find((l) => l.startsWith("#tb 0:"))!.slice(7).split("/").map(Number);
-  const packets = lines.filter((l) => l && !l.startsWith("#"));
+  await ffmpeg(["-i", video, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "pipe:1"], (c) => chunks.push(c));
+  const rows = Buffer.concat(chunks).toString().split("\n");
+  const [num, den] = rows.find((l) => l.startsWith("#tb 0:"))!.slice(7).split("/").map(Number);
+  const packets = rows.filter((l) => l && !l.startsWith("#"));
   const hidden = packets.filter((l) => /F=0x[0-9A-F]*[4-7C-F]$/i.test(l.trim())).length; // marca "descartar" do MP4
   if (hidden) throw new Error(`${hidden} quadro(s) escondido(s) no arquivo final`);
   const at = packets.map((l) => (Number(l.split(",")[2]) * num) / den);
   const wrong = at.findIndex((sec, n) => Math.abs(sec - n / FPS) > 0.002);
-  if (at.length !== totalFrames || wrong >= 0) throw new Error(`video fora do tempo: ${at.length} quadros (esperado ${totalFrames})${wrong >= 0 ? `, o quadro ${wrong} esta em ${at[wrong].toFixed(3)}s` : ""}`);
+  if (at.length !== totalFrames || wrong >= 0) throw new Error(`vídeo fora do tempo: ${at.length} quadros (esperado ${totalFrames})${wrong >= 0 ? `, o quadro ${wrong} está em ${at[wrong].toFixed(3)}s` : ""}`);
 }
 
-/* ------------------------------------------------------------------ */
-/* Principal                                                           */
-/* ------------------------------------------------------------------ */
+/** Capítulos navegáveis no player, um por critério. */
+function chapterMarks(m: Manifest): string {
+  const file = path.join(PARTS, "capitulos.txt");
+  let at = 0;
+  const title = (c: Chapter) => (c.kind === "intro" ? "Abertura" : c.kind === "outro" ? "Encerramento" : `${criterionIndex(m, c) + 1}. ${m.criteria[criterionIndex(m, c)].name}`);
+  const rows = m.chapters.map((c) => {
+    const from = at;
+    at += c.frames;
+    return `[CHAPTER]\nTIMEBASE=1/${FPS}\nSTART=${from}\nEND=${at}\ntitle=${title(c).replace(/([=;#\\])/g, "\\$1")}`;
+  });
+  fs.writeFileSync(file, `;FFMETADATA1\ntitle=${m.title.replace(/([=;#\\])/g, "\\$1")}\n${rows.join("\n")}\n`);
+  return file;
+}
 
 async function main(): Promise<void> {
   const t0 = Date.now();
-  const log = (msg: string) => console.log(`[render] ${msg} (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
-  const manifest = JSON.parse(fs.readFileSync(path.join(STUDIO, "tmp", "manifest.json"), "utf8")) as RenderManifest;
-  if (!manifest.scenes.length) throw new Error("manifesto vazio: rode o sync antes (node scripts/fv.mjs run all)");
-  applyBrand(manifest.brand);
-  fs.rmSync(TMP, { recursive: true, force: true });
-  fs.mkdirSync(TMP, { recursive: true });
-  fs.mkdirSync(path.dirname(OUT), { recursive: true });
+  const log = (msg: string) => console.log(`[video] ${msg} (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+  const m = JSON.parse(fs.readFileSync(path.join(TMP, "manifest.json"), "utf8")) as Manifest;
+  fs.mkdirSync(PARTS, { recursive: true });
+  const video = delivered(m, ".mp4");
+  fs.mkdirSync(path.dirname(video), { recursive: true });
+  const total = m.chapters.reduce((n, c) => n + c.frames, 0);
 
-  const starts = sceneStarts(manifest);
-  const totalFrames = manifest.scenes.reduce((a, s) => a + s.durationInFrames, 0);
-  const html = pageHtml();
-  const canvases = await Promise.all(Array.from({ length: PAGES }, () => openCanvas(html)));
+  const audio = path.join(PARTS, "voz.m4a");
+  const audioReady = ffmpeg(["-f", "s16le", "-ar", String(AUDIO_HZ), "-ac", "1", "-i", path.join(TMP, "voz.pcm"), "-c:a", "aac", "-b:a", "160k", audio]);
+
+  const jobs = m.chapters.flatMap((c) => (c.demo ? [{ c, app: false }, { c, app: true }] : [{ c, app: false }]));
+  const canvas = new Canvas(workersFor("navegador", jobs.length), m.brand?.accent);
+  const slot = limiter(workersFor("montagem", jobs.length));
+  let reused = 0;
   try {
-    const demoBg = path.join(TMP, "fundo-demo.png");
-    await draw(canvases[0], demoBackdrop(), W, H, demoBg);
-    const cardBg = path.join(TMP, "fundo-cartao.png");
-    await draw(canvases[0], backdrop(), W, H, cardBg);
-    await Promise.all(canvases.map(async (c) => {
-      await setBackground(c, "fundo", demoBg);
-      await setBackground(c, "fundo-cartao", cardBg);
-    }));
-
-    const free = [...canvases];
-    const drawing = limiter(PAGES);
-    const encoding = limiter(ENCODERS);
-    const withCanvas = <T,>(fn: (c: Canvas) => Promise<T>) =>
-      drawing(async () => {
-        const c = free.pop()!;
-        try {
-          return await fn(c);
-        } finally {
-          free.push(c);
-        }
-      });
-
-    const visual = async (scene: ManifestScene, index: number, dir: string): Promise<Visual> => {
-      const frames = scene.durationInFrames;
-      const sheets = (lanes: Lane[]) => withCanvas(async (c) => {
-        const out: Sheet[] = [];
-        for (const lane of lanes) out.push(await drawSheet(c, lane, frames, path.join(dir, `${lane.name}.png`)));
-        return out;
-      });
-      if (scene.type === "demo") {
-        return { inputs: ["-i", path.join(STUDIO, scene.clip!)], clip: clipTiming(scene), sheets: await sheets(demoLanes(manifest, index)) };
-      }
-      const card = (f: number) => (scene.type === "intro" ? introCard : outroCard)(manifest, f);
-      const last = cardSettledFrame(card, frames);
-      const [cardSheets] = await Promise.all([
-        sheets(cardLanes(scene)),
-        ...Array.from({ length: last + 1 }, (_, f) => withCanvas((c) => draw(c, `<div class="fundo-cartao"></div>${card(f)}`, W, H, path.join(dir, `q${String(f).padStart(4, "0")}.png`)))),
-      ]);
-      return {
-        inputs: ["-framerate", String(FPS), "-i", path.join(dir, "q%04d.png")],
-        clip: `${TO_YUV}yuv420p,settb=1/${FPS},setpts=N`,
-        sheets: cardSheets,
-      };
-    };
-
-    const flicker: string[] = [];
-    const audio = path.join(TMP, "audio.m4a");
-    const audioReady = (async () => {
-      const pcm = path.join(TMP, "audio.pcm");
-      const one = limiter(2);
-      fs.writeFileSync(pcm, Buffer.concat(await Promise.all(manifest.scenes.map((s) => one(() => sceneAudio(s))))));
-      await ffmpeg(["-f", "s16le", "-ar", String(AUDIO_HZ), "-ac", "1", "-i", pcm, "-c:a", "aac", "-b:a", "192k", audio]);
-    })();
-    const [files] = await Promise.all([Promise.all(
-      manifest.scenes.map(async (scene, i) => {
-        const dir = path.join(TMP, scene.id);
-        fs.mkdirSync(dir, { recursive: true });
-        const file = path.join(dir, "cena.mp4");
-        const v = await visual(scene, i, dir);
-        const check = await encoding(() => encodeScene(v, scene.durationInFrames, starts[i], totalFrames, file));
-        for (const f of check.bad) flicker.push(`${scene.id} em ${((starts[i] + f) / FPS).toFixed(2)}s`);
+    const files = await Promise.all(jobs.map(async ({ c, app }) => {
+      const part = await (app ? appPart : cardPart)(canvas, m, c);
+      const file = path.join(PARTS, `${part.name}-${sha(part.key, part.filters.join(";"), x264.join(" "), String(part.frames))}.mp4`);
+      if (fs.existsSync(file)) {
+        reused++;
         return file;
-      }),
-    ), audioReady]);
-    log(`${files.length} cenas montadas`);
+      }
+      for (const f of fs.readdirSync(PARTS)) if (f.startsWith(`${part.name}-`)) fs.rmSync(path.join(PARTS, f)); // versão antiga deste trecho
+      await slot(() => encode(part, file));
+      return file;
+    }));
+    await audioReady;
+    log(`${files.length} trechos montados${reused ? `, ${reused} reaproveitados` : ""}`);
 
-    const list = path.join(TMP, "cenas.txt");
-    fs.writeFileSync(list, files.map((f, i) => `file '${f.split(path.sep).join("/").replace(/'/g, "'\\''")}'\nduration ${manifest.scenes[i].durationInFrames / FPS}`).join("\n"));
-    await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", OUT]);
-    await checkTiming(totalFrames);
-    if (flicker.length) console.log(`[render] AVISO: a gravacao do app muda e volta em menos de 0,2s em ${flicker.slice(0, 8).join(", ")}: olhe esses instantes e regrave a cena se nao for do app`);
-    log(`${totalFrames} quadros conferidos -> ${path.relative(STUDIO, OUT)}`);
+    const list = path.join(PARTS, "trechos.txt");
+    const frames = jobs.map(({ c, app }) => (app ? c.frames - c.card : c.card));
+    fs.writeFileSync(list, files.map((f, i) => `file '${path.basename(f)}'\nduration ${(frames[i] / FPS).toFixed(6)}`).join("\n"));
+    await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-i", audio, "-i", chapterMarks(m), "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "2", "-map_chapters", "2", "-c", "copy", "-movflags", "+faststart", video]);
+    await checkTiming(video, total);
+    log(`${Math.floor(total / FPS / 60)}:${String(Math.round((total / FPS) % 60)).padStart(2, "0")} de vídeo, ${(fs.statSync(video).size / 2 ** 20).toFixed(1)} MB -> ${path.relative(STUDIO, video)}`);
   } finally {
-    await Promise.all(canvases.map((c) => c.browser.close().catch(() => undefined)));
+    await canvas.close();
   }
-  if (!process.env.FV_KEEP_TMP) fs.rmSync(TMP, { recursive: true, force: true });
 }
 
-main().catch((err) => {
-  console.error(`[render] ERRO: ${(err as Error).message}`);
-  process.exit(1);
-});
+if (require.main === module)
+  main().catch((err) => {
+    console.error(`[video] ERRO: ${(err as Error).message}`);
+    process.exit(1);
+  });
+
+export { CANVAS };

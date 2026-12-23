@@ -2,29 +2,26 @@
 
 # /feature-video
 
-**Peça "grave o vídeo da feature" ao seu agente de código e receba um MP4 narrado que comprova, na aplicação real, cada critério de aceite.**
+**Peça o vídeo da feature ao seu agente de código e receba um MP4 narrado que prova, no sistema em execução, cada critério de aceite.**
 
-Com a sua voz, se você quiser. 100% gratuito. Nenhuma chave de API.
+Gratuito e local, com voz pronta ou com a sua voz.
 
-![Demonstração do /feature-video](docs/demo.gif)
+![Trecho de um vídeo gerado pela skill](docs/demo.gif)
 
 </div>
 
-> English: an agent skill (Claude Code, Codex, Cursor…) that records your running app with Playwright, narrates it in Brazilian Portuguese with free neural voices **or your own cloned voice** (local and login-free, engine picked by hardware: OmniVoice on a GPU or strong CPU, Pocket TTS on weak laptops; every scene checked by Whisper and captions timed on the final voice), and renders a polished, didactic MP4 with FFmpeg, proving every acceptance criterion. One command, any OS, sets itself up.
+> English: an agent skill that turns acceptance criteria into a narrated Full HD evidence video in Brazilian Portuguese. It drives your running app in a real browser, reads each criterion aloud, and refuses to render a sentence whose numbers, names or quotes are not on screen at that moment. Free, runs on your computer (Windows, Linux, macOS), with ready-made voices or your own cloned voice.
 
-## Por que
+## O que você recebe
 
-Homologação, PR, demo para o cliente, evidência para o QA: todo mundo quer **ver** a feature funcionando. Gravar a tela, narrar, cortar e legendar toma uma tarde. Com o `/feature-video`, o agente lê o `git diff`, escreve o roteiro, executa cada critério no app de verdade e entrega o vídeo pronto.
+Cada vídeo sai na pasta `.feature-video-studio/out/<feature>/`:
 
-| | O que você recebe |
+| Arquivo | Conteúdo |
 |---|---|
-| 🎬 **Prova real** | Cada critério é executado no app rodando, com assert antes de marcar ✅. Se falhar, o agente relata o bug em vez de fingir. |
-| 🎓 **Didático** | Capítulo por critério ("Critério 2 de 3"), "O que observar", tela sempre inteira (sem zoom), destaque no elemento, cursor visível, checklist ao vivo e legendas palavra por palavra. |
-| 🗣️ **Sua voz** | Grave 30 segundos no navegador e todos os vídeos passam a falar com a sua voz, sempre a mesma. Clonagem local e leve, nada sai do seu computador. |
-| 📸 **Prints de evidência** | Além do vídeo, uma imagem por critério comprovado, com o critério, a descrição e o elemento destacado, mais uma galeria e um Markdown para colar no PR. |
-| 🎨 **Sua marca** | A cor e o nome do produto pintam o vídeo inteiro. |
-| ⚡ **Rápido** | `go` prepara tudo; `run all` narra na sua voz enquanto grava as cenas em paralelo (até 4 navegadores), monta o Full HD com FFmpeg (incluído, nada para instalar), refaz só o que mudou e sobe o app local sozinho se ele estiver parado. |
-| 💸 **Grátis** | edge-tts, Playwright, FFmpeg, OmniVoice, Pocket TTS e Whisper. Sem cartão, sem chave de API, sem login. |
+| `<feature>.mp4` | Vídeo de 1920x1080 a 30 quadros por segundo: abertura com antes, agora e objetivo, um capítulo por critério e encerramento. |
+| `<feature>.srt` | Legenda. Ela também aparece dentro do vídeo. |
+| `prints/` | Uma imagem por prova, com o destaque e a frase. O `prints.md` cola no PR ou no item de trabalho, e o `index.html` abre no navegador. |
+| `auditoria/` | Uma folha por critério, com um quadro de cada passo, para conferir o vídeo inteiro em um minuto. |
 
 ## Instalar
 
@@ -34,99 +31,134 @@ Na raiz do seu projeto:
 npx skills add morettto/feature-video
 ```
 
-O instalador pergunta o agente (Claude Code, Codex, Cursor…). Para todos os projetos, use `-g`.
+O instalador pergunta qual agente você usa. Para instalar em todos os projetos, acrescente `-g`.
 
 ## Usar
 
 Abra o agente na raiz do projeto e peça:
 
 ```text
-/feature-video crie o vídeo da feature de checkout mostrando todos os critérios de aceite
+/feature-video gere o vídeo da feature de checkout com todos os critérios de aceite do FEATURE.md
 ```
 
-Pronto. Na **primeira vez**, a skill prepara um estúdio isolado em `.feature-video-studio/` (Playwright, FFmpeg, edge-tts, navegador; cerca de um minuto). Antes de gerar, ela **pergunta qual voz usar** (a sua, gravada na hora, ou uma pronta) e guarda a escolha. Ela **não** mexe nas dependências do seu projeto. Se faltar algo do sistema (Python, bibliotecas do Chromium no Linux), o agente pede sua permissão antes de instalar.
+O agente pergunta qual voz usar, prepara o que falta no computador, anda pelo sistema, escreve o roteiro, gera o vídeo e olha as folhas de auditoria. Os critérios podem vir da mensagem, de um arquivo, do PR ou do item de trabalho da branch.
 
-O vídeo sai em `.feature-video-studio/out/feature-demo.mp4` (1920x1080 nativo, 30 fps, H.264 CRF 15, áudio AAC 192k), com legendas em `out/feature-demo.srt` e os **prints de cada critério** em `out/prints/` (abra `index.html`; `prints.md` cola direto no PR, no Jira ou no Notion).
+Se o sistema pede login, o agente usa um usuário de teste com a senha em variável de ambiente, ou abre uma janela para você entrar com SSO e segundo fator.
 
-## Escolha a voz (ou use a sua) 🎙️
+## O que é conferido antes de o vídeo sair
+
+O comando para e diz o que corrigir quando uma destas conferências falha:
+
+- **Fala e tela.** Cada número, nome, quantidade e texto entre aspas de uma frase é procurado na tela gravada naquele passo.
+- **Caminho.** Todo critério começa na página inicial e chega à tela pelo menu. Endereço direto é recusado.
+- **Prova.** Todo critério termina com um resultado destacado na tela.
+- **Clique.** A frase precisa dizer o nome do que é clicado, e o clique acontece quando a voz diz esse nome.
+- **Voz clonada.** Cada frase é transcrita e comparada com o roteiro. Um número diferente, ou dito com uma pausa no meio, reprova a fala.
+- **Texto do quadro.** Um título, um nome ou uma legenda que não cabe é recusado, em vez de sair cortado.
+- **Imagem.** Todos os quadros passam por uma busca de piscadas, e o arquivo final é aberto e medido.
+
+O verbo da frase não é conferido. "O sistema bloqueia o pedido" passa se a tela só mostrar "pedido". Por isso o agente olha as folhas de auditoria. Assista ao vídeo antes de anexar como evidência.
+
+## Escolher a voz
+
+Peça ao agente ("use a voz da Francisca", "quero a minha voz") ou abra a página de voz:
 
 ```bash
 node .claude/skills/feature-video/scripts/fv.mjs voice
 ```
 
-Abre no navegador o **seletor de voz**:
+Nela você ouve as vozes prontas e as suas, escolhe uma ou grava a sua lendo um texto de 30 segundos. A escolha vale para todos os projetos do computador.
 
-- **Vozes prontas:** ouça e clique em **Usar** (Antonio, Francisca e as demais vozes pt-BR).
-- **Minhas vozes:** as vozes que você já gravou, prontas para usar.
-- **Gravar minha voz:** leia o texto da tela por ~30 segundos, marque a autorização e clique em **Salvar e usar esta voz**. Na primeira vez o motor de clonagem se instala sozinho.
+| Computador | Motor da voz clonada | Espaço em disco |
+|---|---|---|
+| Placa NVIDIA com 4 GB ou mais, ou processador com 16 threads e 16 GB de memória | [OmniVoice](https://github.com/k2-fsa/OmniVoice), o mais parecido com a voz real | cerca de 11 GB |
+| Notebook comum | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), timbre aproximado | cerca de 2 GB |
 
-A escolha vale para todos os seus projetos. Ou peça ao agente: `/feature-video quero os vídeos com a minha voz`.
+O motor certo é escolhido sozinho e baixado quando você grava a primeira voz. Clone apenas a sua voz ou a de quem autorizou: a skill pede essa confirmação.
 
-- **Motor escolhido pelo hardware, sem você ver nada:**
-  | Computador | Motor | Fidelidade à voz | Vídeo de 30 s (medido) |
-  |---|---|---|---|
-  | GPU NVIDIA (≥4 GB) ou CPU com ≥16 threads e ≥16 GB | [OmniVoice](https://github.com/k2-fsa/OmniVoice) (k2-fsa, Apache-2.0) | praticamente igual à real | 2min56 do zero (GTX 1660 Super) |
-  | Notebook comum ou fraco | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) em [ONNX](https://huggingface.co/KevinAHM/pocket-tts-onnx) (Kyutai, CC-BY-4.0) | timbre parecido | 5min18 do zero com só 4 threads |
-  Forçar: `voice engine <omni|pocket|auto>`.
-- **Mesma voz sempre:** a referência é a transcrição exata do que você disse (Whisper large-v3-turbo), fixada uma vez; todas as cenas usam a mesma, com semente fixa.
-- **Conferida, inclusive acentos:** cada cena (no motor leve, cada frase) é transcrita pelo Whisper e comparada letra a letra com o roteiro, com acento ("calção" não passa por "calcão"). Se não bater, é refeita. Se a voz falhar, o vídeo **não** sai com outra voz.
-- **Legenda colada na voz:** o tempo de cada palavra da legenda é medido na fala final da sua voz, com o texto exato do roteiro.
-- **Medido como os grandes:** protocolo Seed-TTS-Eval (o mesmo do relatório da Fish Audio S2 e do benchmark Higgs-Multilingual), verificador de locutor WavLM-large. A narração do vídeo no motor fiel, contra um trecho da voz real que o modelo nunca ouviu, ficou em 0,756, acima de 0,673 (outro trecho real da mesma pessoa), com o tom a 0,4 semitom do real e 0% de erro de acento. Detalhes em `CHANGELOG.md`.
-- **Privado:** roda na sua CPU. Nada é enviado para a internet depois do download do modelo.
-- **Ética:** clone só a sua voz ou a de quem autorizou. A skill exige esse consentimento.
+## Tempo e uso do computador
 
-| Comando `voice` | O que faz |
-|---|---|
-| `voice` | abre o seletor no navegador: ouvir, escolher, gravar |
-| `voice use <antonio\|francisca\|nome>` | troca a voz sem abrir o navegador |
-| `voice status [--json]` | mostra a voz atual e as disponíveis |
-| `voice clone <audio> --name <nome> --consent` | clona de um arquivo (wav, mp3, m4a, ogg) |
-| `voice test` | gera uma amostra em `out/voz-<nome>.mp3` |
-| `voice remove <nome>` | apaga a voz |
+Tempo para gerar do zero um vídeo de 3 a 4 minutos, com 5 critérios e 41 frases:
+
+| Computador | Voz | Tempo total |
+|---|---|---|
+| Ryzen 9 5900X, 24 threads, 16 GB | pronta | 1:23 |
+| O mesmo, limitado a 8 threads | pronta | 1:59 |
+| O mesmo, limitado a 4 threads | pronta | 2:11 |
+| O mesmo, com uma GTX 1660 SUPER | clonada, OmniVoice | 2:51 e 4:15, em duas medidas |
+| O mesmo, limitado a 8 threads e sem usar a placa de vídeo | clonada, Pocket TTS | 3:43 |
+
+As medidas foram feitas com navegador e outros programas abertos, alguns deles usando a placa de vídeo. A skill usou em média 4 dos 24 núcleos lógicos no primeiro caso.
+
+A fala e a gravação rodam ao mesmo tempo, com vários critérios em paralelo e em prioridade baixa. A quantidade de processos simultâneos sai do número de núcleos e da memória livre naquele momento, com no máximo quatro navegadores e duas montagens. Quando a gravação e a voz clonada não cabem juntas na memória livre, a voz espera a gravação. Depois de uma correção, só o que mudou é refeito.
+
+## Segurança e privacidade
+
+- **Seu código fica intacto.** Tudo é instalado em `.feature-video-studio/`, que o git ignora. A skill não muda as dependências nem os arquivos do projeto.
+- **Vídeos, prints e gravações ficam no computador.** Nada é enviado para um serviço da skill, porque ele não existe.
+- **Voz pronta usa a internet.** O texto das frases vai para o serviço de leitura em voz alta do Microsoft Edge (`speech.platform.bing.com`).
+- **Voz clonada é local.** Depois que o modelo é baixado, nem o texto nem a voz saem do computador.
+- **Senhas não entram no roteiro.** Uma senha escrita nele é recusada. A sessão aberta por SSO fica em um arquivo local, fora do git.
+- **Dados reais aparecem no vídeo.** Use um ambiente de teste com dados fictícios.
+
+Proxy, certificado próprio, espelho de pacotes e navegador bloqueado estão em [Rede e computador da empresa](skills/feature-video/references/roteiro.md#rede-e-computador-da-empresa).
 
 ## Experimentar sem projeto próprio
+
+Com a skill instalada, crie a loja de exemplo e abra o agente nela:
 
 ```bash
 node .claude/skills/feature-video/scripts/fv.mjs demo loja-exemplo
 cd loja-exemplo
+npm run dev
 ```
 
-Abra o agente na pasta `loja-exemplo` (a skill já vai junto) e peça:
-
 ```text
-/feature-video crie o vídeo da feature de newsletter mostrando todos os critérios de aceite do FEATURE.md
+/feature-video gere o vídeo da feature de newsletter com todos os critérios de aceite do FEATURE.md
 ```
 
 ## Comandos
 
-`<skill>` é a pasta da skill, por exemplo `.claude/skills/feature-video`. Rode na raiz do projeto.
+O agente roda estes comandos por você. `FV` é `scripts/fv.mjs`, na pasta da skill.
 
 | Comando | O que faz |
 |---|---|
-| `node <skill>/scripts/fv.mjs go` | **faz tudo:** prepara o que faltar e gera o vídeo |
-| `node <skill>/scripts/fv.mjs doctor` | diagnóstico completo e próximo passo |
-| `node <skill>/scripts/fv.mjs setup` | instala, repara ou atualiza o estúdio |
-| `node .feature-video-studio/scripts/fv.mjs run all` | (narração ∥ gravação) → (prints ∥ sync → render) |
-| `node .feature-video-studio/scripts/fv.mjs run <etapa>` | `tts`, `record`, `prints`, `sync`, `render`, `typecheck`, `test`, `smoke`, `clean` |
-| `node <skill>/scripts/fv.mjs voice` | seletor de voz no navegador |
+| `node FV go` | Prepara o que falta e, com o roteiro escrito, gera o vídeo. |
+| `node FV run all` | Gera o vídeo. |
+| `node FV run check` | Confere o roteiro em segundos. |
+| `node FV run look <endereço> ["o que clicar" ...]` | Anda pelo sistema e lista o que há em cada tela. |
+| `node FV run login <endereço>` | Abre uma janela para você entrar no sistema. |
+| `node FV voice` | Abre a página de voz. |
+| `node FV voice use <antonio\|francisca\|nome>` | Troca a voz. |
+| `node FV voice clone <áudio> --name <nome> --consent` | Cria uma voz a partir de um arquivo de áudio. |
+| `node FV doctor` | Mostra o que está pronto e o que falta. |
 
-## Como funciona
-
-1. **Roteiro:** o agente lê o `git diff`, cruza com os critérios de aceite e escreve `storyboard.json`, com capítulos, narração, "o que observar" e a cor da marca.
-2. **Voz:** o edge-tts gera a narração em pt-BR com o tempo de cada palavra. Com a sua voz, o motor do seu hardware fala cada cena localmente, o Whisper confere a fala e mede o tempo de cada palavra da legenda.
-3. **Gravação:** o Playwright executa cada critério no app real (erros, campos condicionais, loaders, sucesso), com cursor visível, captura a tela em 1920x1080 direto do Chromium e registra a posição exata de cada elemento. Roda ao mesmo tempo que a narração.
-4. **Sincronização:** cada trecho da fala começa só quando a tela chega naquele ponto. O app aparece sempre em velocidade real, com mouse em ritmo de gente e sem esperas mortas; se a fala for mais longa, a tela espera no resultado que ela descreve.
-5. **Montagem:** o Chromium desenha só o que muda na tela (moldura, checklist, destaque, legendas) e o FFmpeg junta tudo com a gravação, várias cenas ao mesmo tempo. Tela sempre cheia (sem zoom), checklist ✅ e cortes secos. Todos os quadros são conferidos (piscadas e tempo exato).
+O roteiro é um arquivo TypeScript, `.feature-video-studio/tmp/roteiro.ts`. O formato está na [referência do roteiro](skills/feature-video/references/roteiro.md).
 
 ## Requisitos
 
-- **Node.js 20+** (para o `npx skills`, 22.20+).
-- Windows 10/11, Linux (x64/arm64) ou macOS.
-- Internet na primeira execução. A voz neural usa o serviço do Edge (`speech.platform.bing.com`); o modelo de voz clonada vem do Hugging Face (ou de `HF_ENDPOINT`).
+- Windows 10 ou 11, Linux (x64 ou arm64) ou macOS.
+- Node.js 20 ou mais novo. O instalador `npx skills` pede o 22.20.
+- Python 3.9 ou mais novo (3.10 para a voz clonada). Se faltar, o agente pede permissão para instalar.
+- Internet na primeira preparação. O FFmpeg e o navegador são baixados para o estúdio, e o Edge ou o Chrome instalado serve de reserva.
+
+## Mudar a skill
+
+Os testes rodam na raiz deste repositório:
+
+```bash
+node skills/feature-video/scripts/fv.mjs setup --project testes/app-clinica
+node testes/rodar.mjs
+```
+
+O cabeçalho de [testes/rodar.mjs](testes/rodar.mjs) descreve cada grupo de testes, inclusive os que geram e auditam vídeos inteiros. As mudanças de cada versão estão no [CHANGELOG.md](CHANGELOG.md).
 
 ## Licenças
 
 - Código desta skill: MIT.
-- [OmniVoice](https://github.com/k2-fsa/OmniVoice) (voz fiel): Apache-2.0, © Xiaomi / k2-fsa. [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (voz leve): código MIT, pesos CC-BY-4.0, © Kyutai; exportação ONNX [KevinAHM/pocket-tts-onnx](https://huggingface.co/KevinAHM/pocket-tts-onnx) (CC-BY-4.0), `studio/scripts/pocket_onnx.py` adaptado dela. [Whisper large-v3-turbo](https://github.com/openai/whisper) (conferência e legendas): MIT, © OpenAI. Todos baixados na primeira vez.
-- [FFmpeg](https://ffmpeg.org) (GPL), baixado no setup pelo pacote [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) (BSD-2).
-- edge-tts usa o serviço de leitura em voz alta do Microsoft Edge.
+- [OmniVoice](https://github.com/k2-fsa/OmniVoice): Apache-2.0, © Xiaomi / k2-fsa.
+- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts): código MIT, pesos CC-BY-4.0, © Kyutai. A exportação [KevinAHM/pocket-tts-onnx](https://huggingface.co/KevinAHM/pocket-tts-onnx) é CC-BY-4.0, e `studio/scripts/pocket_onnx.py` é adaptado dela.
+- [Whisper large-v3-turbo](https://github.com/openai/whisper): MIT, © OpenAI.
+- [FFmpeg](https://ffmpeg.org): GPL, baixado pelo pacote [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) (BSD-2).
+- [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk): SIL Open Font License 1.1, incluída em `studio/assets`.
+- As vozes prontas usam o serviço de leitura em voz alta do Microsoft Edge pelo pacote [edge-tts](https://github.com/rany2/edge-tts). Ele não é um produto oficial da Microsoft e não tem garantia de disponibilidade.
