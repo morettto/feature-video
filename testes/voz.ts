@@ -35,7 +35,7 @@ async function main() {
     page.on("dialog", (d) => d.accept());
     await page.goto(`http://localhost:${PORT}/`);
     await page.getByText("Antonio").first().waitFor();
-    assert.ok(await page.evaluate(() => document.fonts.check('700 20px "Hanken Grotesk"')), "fonte da página");
+    assert.ok(await page.evaluate(() => [...document.fonts].some((f) => f.family.includes("Hanken Grotesk Variable") && f.status === "loaded" && getComputedStyle(document.body).fontFamily.includes(f.family))), "fonte da página");
     await page.screenshot({ path: path.join(OUT, "1-inicio.png"), fullPage: true });
     assert.ok(!log.includes("preparando"), "abrir a página não pode baixar o motor da voz clonada");
 
