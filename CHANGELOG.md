@@ -4,14 +4,18 @@
 
 Reescrita a partir de um vídeo real de 12 minutos que saiu com defeito. A fala parava no meio das frases e errava números. O título da abertura saiu cortado, e o nome do critério não era lido. As telas abriam sem passar pelo menu, e a voz citava dados que não estavam na tela. Agora cada um desses defeitos impede o vídeo de sair.
 
-As duas versões foram medidas na mesma noite, com o computador livre: mesmo app, mesmos 5 critérios, mesma duração de vídeo (3:48), voz pronta, do zero, em um Ryzen 9 de 24 threads com 16 GB.
+**Mais rápida em todos os computadores medidos.** As duas versões geraram do zero o vídeo do mesmo app, com os mesmos 5 critérios, uma de cada vez e em ordem alternada. O computador é um Ryzen 9 5900X com 16 GB e uma GTX 1660 SUPER. Os mais fracos são ele mesmo, limitado a 8 e a 4 threads. O vídeo tem 3:48 com a voz pronta e perto de 3:30 com a clonada.
 
-| | 4.0.0 | 5.0.0 |
-|---|---|---|
-| Tempo total | 1:38 | 1:14 |
-| Uso médio do processador | 44% | 36% |
-| Menor memória livre durante a geração | 59 MB | 1.338 MB |
-| Tamanho do MP4 | 21,8 MB | 12 MB |
+| Computador | Voz | 4.0.0 | 5.0.0 | Trabalho do processador |
+|---|---|---|---|---|
+| 24 threads | pronta | 1:46 | 1:16 | 60% menor |
+| 8 threads | pronta | 1:40 | 1:12 | 55% menor |
+| 4 threads | pronta | 1:58 | 1:25 | 45% menor |
+| 24 threads, com a placa de vídeo | clonada | 3:38 | 2:35 | 55% menor |
+| 8 threads, sem a placa de vídeo | clonada | 4:28 | 3:07 | 44% menor |
+| 4 threads, sem a placa de vídeo | clonada | 5:41 | 3:38 | 41% menor |
+
+Com 24 threads e voz pronta, o pico de memória caiu de 5,3 para 2,3 GB, e o MP4, de 21,6 para 12 MB.
 
 **O que o vídeo garante**
 
