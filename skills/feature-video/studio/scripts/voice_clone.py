@@ -374,7 +374,10 @@ def asr() -> Any:
                 log(f"Whisper na GPU indisponível ({type(exc).__name__}); usando CPU")
                 _asr = None
         if _asr is None:
-            _asr = WhisperModel(str(ASR_DIR), device="cpu", compute_type="int8", cpu_threads=max(2, (os.cpu_count() or 4) // 2))
+            from ctranslate2 import get_supported_compute_types
+
+            kind = "int8" if "int8" in get_supported_compute_types("cpu") else "auto"  # o Windows em ARM não tem int8
+            _asr = WhisperModel(str(ASR_DIR), device="cpu", compute_type=kind, cpu_threads=max(2, (os.cpu_count() or 4) // 2))
     return _asr
 
 

@@ -323,7 +323,12 @@ export class Screen {
     page.on("close", () => {
       if (this.current === page && previous && !previous.isClosed()) {
         this.current = previous;
-        this.turn(this.navigation.then(() => whileOpen(previous, () => this.cast.attach(previous))));
+        const back = async () => {
+          // no Linux, fechar a aba deixa a página de trás 2 px mais alta. Pedir o mesmo tamanho não faz nada: muda e volta
+          for (const less of [1, 0]) await previous.setViewportSize({ ...VIEWPORT, height: VIEWPORT.height - less });
+          await this.cast.attach(previous);
+        };
+        this.turn(this.navigation.then(() => whileOpen(previous, back)));
       }
     });
   }

@@ -1,5 +1,6 @@
 /** unidade.ts - as contas do vídeo, sem navegador: fatos da frase, tempo, piscadas, som e trajeto do mouse. */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,9 +9,9 @@ import { dialogPopup } from "../src/popup";
 import { FPS, SCALE, type Action, type Criterion, type Recording, type Word } from "../src/types";
 import { factsIn, missing, numberKey, sameWord, unseen } from "../scripts/facts";
 import { steady } from "../scripts/flicker";
-import { AUDIO_HZ, emptyDir, workersFor } from "../scripts/media";
+import { AUDIO_HZ, emptyDir, FFMPEG, workersFor } from "../scripts/media";
 import { names } from "../scripts/record";
-import { mouseExpr } from "../scripts/render";
+import { IMAGES, JPEG_TO_YUV, lane, mouseExpr } from "../scripts/render";
 import { keyName } from "../scripts/screen";
 import { prepare } from "../scripts/sync";
 import { criterionChapter, frameAt, mention, reaction, type Said } from "../scripts/timeline";
@@ -274,6 +275,16 @@ test("esvaziar a pasta mantém a própria pasta: apagada e recriada, ela trava o
   assert.deepEqual([fs.readdirSync(dir), fs.statSync(dir, { bigint: true }).ino], [[], id]);
   const source = ["cast", "evidence", "look", "record", "render", "sync"].map((f) => fs.readFileSync(path.join(import.meta.dirname, "..", "scripts", `${f}.ts`), "utf8")).join("\n");
   assert.doesNotMatch(source, /rmSync\((\w+), \{ recursive[^;]*;\s*fs\.mkdirSync\(\1\b/);
+});
+
+test("foto de outro tamanho no meio do trecho não trava a montagem nem tira quadro", () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "fv-tamanho-"));
+  const run = (...args: string[]) => spawnSync(FFMPEG, ["-v", "error", "-y", ...args], { cwd, timeout: 20_000, encoding: "utf8" });
+  for (const h of [900, 902]) run("-f", "lavfi", "-i", `color=white:s=1600x${h}`, "-frames:v", "1", `${h}.jpg`);
+  fs.writeFileSync(path.join(cwd, "fotos.txt"), `ffconcat version 1.0\n${[900, 902, 900].map((h) => `file '${h}.jpg'\noption framerate ${FPS}\nduration 1\n`).join("")}`);
+  const both = `${lane(0, JPEG_TO_YUV, "a")};${lane(1, JPEG_TO_YUV, "b")};[a][b]overlay[tela]`;
+  const r = run(...IMAGES, "fotos.txt", ...IMAGES, "fotos.txt", "-filter_complex", both, "-map", "[tela]", "-frames:v", "120", "-f", "framemd5", "-");
+  assert.equal(r.stdout.split("\n").filter((l) => l.startsWith("0,")).length, 120, r.error?.message ?? r.stderr);
 });
 
 if (!process.exitCode) console.log("[unidade] tudo certo");

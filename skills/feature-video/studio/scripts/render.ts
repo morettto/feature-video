@@ -23,10 +23,10 @@ const PARTS = path.join(TMP, "trechos");
 const ONE_THREAD = ["-threads", "1"];
 // reinit_filter 0: se uma imagem vem com outro tamanho, o FFmpeg refaria todos os filtros no meio do trecho. Com o tpad sem
 // fim isso nunca acaba, e a conta de quadros do mouse e das marcas voltaria a zero. O scale da faixa já acerta o tamanho.
-const IMAGES = [...ONE_THREAD, "-reinit_filter", "0", "-f", "concat", "-safe", "0", "-i"];
+export const IMAGES = [...ONE_THREAD, "-reinit_filter", "0", "-f", "concat", "-safe", "0", "-i"];
 /** Cores do navegador para o padrão de vídeo HD (BT.709, faixa limitada). O JPEG da gravação vem em BT.601. */
 const TO_YUV = "scale=out_color_matrix=bt709:out_range=tv,format=";
-const JPEG_TO_YUV = `scale=${APP.width}:${APP.height}:flags=lanczos:in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p`;
+export const JPEG_TO_YUV = `scale=${APP.width}:${APP.height}:flags=lanczos:in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p`;
 const COLOR_TAGS = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
 
 const sha = (...parts: string[]) => crypto.createHash("sha1").update(parts.join("\0")).digest("hex").slice(0, 16);
@@ -65,7 +65,7 @@ async function drawn(canvas: Canvas, name: string, frames: number, size: { width
 }
 
 /** Entrada de uma faixa: imagens -> vídeo de 30 quadros por segundo. O último estado fica até o fim. */
-const lane = (input: number, convert: string, label: string) => `[${input}:v]${convert},fps=${FPS},tpad=stop=-1:stop_mode=clone[${label}]`;
+export const lane = (input: number, convert: string, label: string) => `[${input}:v]${convert},fps=${FPS},tpad=stop=-1:stop_mode=clone[${label}]`;
 
 /* ------------------------------------------------------------------ */
 /* Mouse                                                               */

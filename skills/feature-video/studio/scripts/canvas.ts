@@ -6,7 +6,7 @@ import type { Browser, CDPSession, Page } from "playwright";
 import { BODY, CANVAS, criterionCard, FONT, introCard, outroCard, RAIL, rail, styles } from "../src/frames";
 import type { Manifest, Video } from "../src/types";
 import { launch } from "./browser";
-import { limiter } from "./media";
+import { limiter, sleep } from "./media";
 import { STUDIO, TMP } from "./video";
 
 const DIR = path.join(TMP, "quadros");
@@ -96,7 +96,10 @@ export class Canvas {
     try {
       const cut = await s.page.evaluate(fit, html);
       if (cut.length) throw new Error(`${NO_ROOM}: "${cut[0].slice(0, 120)}". Encurte no roteiro`);
-      const shot = await s.cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: width > CANVAS.width || height > CANVAS.height, clip: { x: 0, y: 0, width, height, scale: 1 } });
+      const shoot = () => s.cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: width > CANVAS.width || height > CANVAS.height, clip: { x: 0, y: 0, width, height, scale: 1 } });
+      // num Mac sem placa de vídeo o Chromium às vezes responde "Unable to capture screenshot", e a tentativa seguinte sai
+      let shot = null;
+      for (let left = 10; !shot; left--) shot = await shoot().catch((e) => (left ? sleep(300).then(() => null) : Promise.reject(e)));
       await fs.promises.writeFile(`${file}.part`, Buffer.from(shot.data, "base64"));
       await fs.promises.rename(`${file}.part`, file);
       return file;

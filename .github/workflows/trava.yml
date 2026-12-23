@@ -20,5 +20,7 @@ jobs:
       - run: |
           node $FV voice use antonio
           node $FV setup --project testes/app-casos > /dev/null || { node $FV install-system chromium-deps --project testes/app-casos > /dev/null 2>&1; node $FV setup --project testes/app-casos | tail -n 3; }
-      - run: node trava/aba.mjs
+          node $FV setup --project testes/app-clinica | tail -n 1
+      - run: node testes/rodar.mjs unidade
       - run: timeout -s KILL 900 node testes/rodar.mjs video
+      - run: node trava/tamanhos.mjs
