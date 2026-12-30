@@ -45,6 +45,8 @@ O agente pergunta qual voz usar, prepara o que falta no computador, anda pelo si
 
 Se o sistema pede login, o agente usa um usuário de teste com a senha em variável de ambiente, ou abre uma janela para você entrar com SSO e segundo fator.
 
+Num teste com a skill recém-instalada e um agente sem contexto (Claude Sonnet, num Ryzen 9 5900X com o navegador já baixado), uma frase como a de cima virou um vídeo de 4:33 com 5 critérios em 3:36, contando preparar o projeto, andar pelo app, escrever o roteiro, gerar e conferir.
+
 ## O que é conferido antes de o vídeo sair
 
 O comando para e diz o que corrigir quando uma destas conferências falha:
