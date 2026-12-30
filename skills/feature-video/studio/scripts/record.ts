@@ -259,7 +259,7 @@ async function recordGroup(v: Video, group: Criterion[], keys: string[]): Promis
   return problems;
 }
 
-/** App remoto ou sem git: não dá para saber se mudou, então a gravação só vale por um tempo curto. */
+/** App remoto: não dá para saber se mudou. A gravação vale por um tempo curto, porque refazer tudo repetiria as ações no servidor. */
 const FRESH_MS = 30 * 60_000;
 
 const saved = (id: string): Recording | null => {

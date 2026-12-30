@@ -754,9 +754,33 @@ const isLocal = (url) => url.startsWith("file:") || (URL.canParse(url) && (LOCAL
 /** O que não é código do app: o estúdio e a própria skill, instalada na pasta de qualquer agente. */
 const NOT_APP = [`:(top,exclude,glob)**/${STUDIO_DIRNAME}/**`, ":(top,exclude)*skills/feature-video*", ":(top,exclude)*skills-lock.json", ":(top,exclude).claude", ":(top,exclude).agents"];
 
+/** Projeto sem git (TFVC, SVN, pasta solta): o tamanho e a data dos arquivos dizem se o app mudou. Vazio se forem arquivos demais. */
+function filesState(root) {
+  const skipDir = /^(\..*|node_modules|bin|obj|target|vendor|packages|venv|__pycache__|logs?)$/i;
+  const skipFile = /\.(log|db|sqlite3?|[ml]df|pid|tmp)$|-(wal|shm|journal)$/i; // o app grava neles enquanto roda
+  const h = crypto.createHash("sha256");
+  const until = Date.now() + 5000;
+  for (const dirs = [root]; dirs.length; ) {
+    if (Date.now() > until) return "";
+    const dir = dirs.pop();
+    try {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, e.name);
+        if (e.isDirectory() && !skipDir.test(e.name)) dirs.push(file);
+        if (!e.isFile() || skipFile.test(e.name)) continue;
+        const st = fs.statSync(file);
+        h.update(`${file}:${st.size}:${st.mtimeMs}\n`);
+      }
+    } catch {
+      h.update(dir); // sem permissão, ou o arquivo sumiu agora
+    }
+  }
+  return h.digest("hex");
+}
+
 /**
  * Código do app que está sendo gravado: `state` (commit + mudanças locais) diz se uma gravação continua valendo, `label`
- * vai escrito no vídeo. Vazio para app remoto ou projeto sem git: ali não dá para saber que versão está no ar.
+ * vai escrito no vídeo. Vazio para app remoto: ali não dá para saber que versão está no ar.
  */
 function appVersion(ctx) {
   const url = appUrl(ctx);
@@ -765,7 +789,7 @@ function appVersion(ctx) {
   const head = sh("git", ["rev-parse", "--short", "HEAD"], { cwd: ctx.projectRoot });
   const diff = git("diff", "HEAD", "--binary");
   const untracked = git("ls-files", "--others", "--exclude-standard", "-z");
-  if (head.status || diff.status || untracked.status) return null;
+  if (head.status || diff.status || untracked.status) return { state: filesState(ctx.projectRoot), label: "" };
   const h = crypto.createHash("sha256").update(`${head.stdout}${url}`).update(diff.stdout);
   const news = String(untracked.stdout).split("\0").filter(Boolean);
   for (const rel of news) {
@@ -933,6 +957,7 @@ async function runAll(ctx) {
   m.criteria.forEach((c, i) => out(`  ${fmtSec(starts[c.id] / 30).padStart(6)}     ${i + 1}. ${c.name}`));
   out(`  voz        ${m.voice}`);
   for (const n of m.notes) out(`  atenção    ${n}`);
+  if (!version?.state && Date.parse(m.recordedAt) < t0) out(`  atenção    parte das telas foi gravada às ${new Date(m.recordedAt).toLocaleTimeString("pt-BR", { timeStyle: "short" })} e reaproveitada. Se o sistema mudou depois disso, rode "run clean" e gere de novo`);
   out(`  tempo      ${fmtSec(total)}  (${Object.entries(times).map(([k, v]) => `${label[k]} ${String(v).replace(".", ",")}s`).join(", ")})`);
   return 0;
 }

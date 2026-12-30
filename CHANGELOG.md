@@ -57,6 +57,8 @@ A mesma comparação em máquinas virtuais do GitHub:
 - **Rede de empresa:** proxy, certificado próprio, espelhos internos e uso do Edge ou do Chrome quando o download do navegador é bloqueado.
 - **Montagem mais leve.** O FFmpeg abria uma tarefa por núcleo para cada filtro e cada entrada. Com o limite, montar dois capítulos ao mesmo tempo passou de 88 para 52 segundos de processador e ficou 13% mais rápido.
 - **Memória dividida.** A gravação deixa livre a memória que a voz clonada vai usar e abre menos navegadores. Se as duas não couberem juntas, a voz espera a gravação.
+- **Evidência da versão que está no ar.** Uma mudança no código do app grava todos os critérios de novo, também em projeto sem git (TFVC, SVN). Em um app remoto, o resultado avisa quando parte das telas veio de uma gravação anterior.
+- **Aviso de cookies fora do vídeo.** O aviso ou o tour que abre em toda visita é fechado uma vez, na função `login`.
 - **Pasta com qualquer nome.** O caminho do projeto e o nome do usuário podem ter acento, espaço, `&`, `#` (como em `C#`) e `%`. Os testes rodam dentro de uma pasta com todos eles.
 - **`https://localhost` abre direto.** O certificado de desenvolvimento do ASP.NET Core ou do Vite é aceito quando o endereço é do próprio computador. Nos outros endereços a conferência continua.
 - **Vídeo anterior aberto no player.** O vídeo novo é montado à parte, conferido e só então toma o lugar do antigo. Se o antigo está aberto, a mensagem diz qual arquivo fechar.

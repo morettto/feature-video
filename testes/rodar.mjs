@@ -17,6 +17,7 @@
  * em app-clinica (na primeira vez: node skills/feature-video/scripts/fv.mjs setup --project testes/app-clinica).
  */
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -87,10 +88,28 @@ async function withApp(name, port, fn) {
   }
 }
 
+/** Projeto sem git: uma gravação só é reaproveitada se nenhum arquivo do app mudou. */
+function withoutGit() {
+  const [source] = /function filesState[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(CLI, "utf8"));
+  const state = new Function("fs", "path", "crypto", `${source}; return filesState;`)(fs, path, crypto);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fv-sem-git-"));
+  const put = (rel, text) => (fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }), fs.writeFileSync(path.join(dir, rel), text));
+  put("src/app.js", "1");
+  const before = state(dir);
+  for (const rel of ["node_modules/x/i.js", "logs/app.txt", "app.log", "dados.sqlite", ".vite/cache"]) put(rel, "1");
+  const same = state(dir) === before;
+  put("src/app.js", "12");
+  const changed = state(dir) !== before;
+  fs.rmSync(dir, { recursive: true, force: true });
+  console.log(`${same && changed ? "ok    " : "FALHOU"}  projeto sem git: ${same ? "" : "não "}ignora o que o app grava sozinho e ${changed ? "" : "não "}vê a mudança no código`);
+  return same && changed ? 0 : 1;
+}
+
 const tests = {
   unidade: async () => {
     const dir = studio("tipos");
     const codes = await Promise.all([
+      withoutGit(),
       tsx("unidade"),
       run(python, [path.join(SKILL, "studio", "scripts", "speech_text.py")], { env: { PYTHONUTF8: "1" } }),
       run(python, [path.join(HERE, "voz-instavel.py")], { env: { PYTHONUTF8: "1" } }),

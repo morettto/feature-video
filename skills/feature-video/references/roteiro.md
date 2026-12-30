@@ -25,7 +25,7 @@ O roteiro é o arquivo `.feature-video-studio/tmp/roteiro.ts`, com `export defau
 | `goal` | Para que serve a mudança, até 150 letras. A voz já diz "Objetivo:". |
 | `criteria` | Todos os critérios de aceite, na ordem do vídeo. |
 | `brand` | Opcional. `{ name, accent }`: nome do produto e cor principal em hex (`"#0F6CBD"`). Pegue do tema do app. |
-| `login` | Opcional. Entra com usuário de teste, fora do vídeo. Veja [Login](#login). |
+| `login` | Opcional. Entra com usuário de teste, fora do vídeo. Veja [Login](#login). Serve também para fechar um aviso que abre em toda visita. |
 | `sharedData` | Opcional. `true` grava um critério de cada vez, na ordem. |
 | `pronounce` | Opcional. Como a voz deve dizer um nome: `{ "Xpto": "Xis Pê Tê Ó" }`. A legenda não muda. |
 | `context` | Opcional. Opções do navegador: `{ ignoreHTTPSErrors: true }`, `{ colorScheme: "dark" }`. |
@@ -170,6 +170,7 @@ Com SSO, segundo fator ou certificado, rode `run login <endereço>`. A pessoa en
 | Situação | Como fazer |
 |---|---|
 | Janela de confirmação do navegador | O passo que clica termina com a janela aberta. O passo seguinte usa `t.accept()` ou `t.dismiss()` e diz "OK" ou "Cancelar". O navegador não deixa filmar essa janela, então o vídeo a desenha com o texto que o app enviou e avisa embaixo que é uma reprodução. |
+| Aviso de cookies, de novidades ou tour que abre em toda visita | Feche na função `login` do vídeo, mesmo que o app não peça senha: `login: async (page) => { await page.goto("http://localhost:3000"); await page.getByRole("button", { name: "Aceitar" }).click(); }`. Ela roda uma vez, fora do vídeo, e vale para todos os critérios. |
 | Dois usuários no mesmo critério | Troque de usuário dentro dos passos: saia pelo menu do app e entre com o outro. Se o app não tem "Sair", use `t.visit` com o endereço de entrada. Digite a senha com `t.type(campo, process.env.APP_SENHA ?? "")`: o vídeo só mostra os pontos do campo. |
 | O clique abre outra aba | Nada especial: o vídeo acompanha a aba nova e volta quando ela fecha. |
 | Conteúdo dentro de um `iframe` | `t.page.frameLocator("iframe").getByRole(...)`, também em `show`. |
@@ -205,7 +206,7 @@ Com SSO, segundo fator ou certificado, rode `run login <endereço>`. A pessoa en
 | `ainda está na página, fora da parte que aparece no vídeo` | O texto existe mais abaixo ou mais acima. Se é outra coisa com o mesmo nome, use em `gone` um texto mais completo. |
 | `está desabilitado` | Falta preencher algo antes. |
 | `o campo não aceita digitação`, `o texto não entrou no campo` | O campo só aceita escolha. Use `t.click` nele e `t.click` na opção ou no dia que abrir. |
-| `está coberto por X` | Feche a janela ou o aviso que está por cima. |
+| `está coberto por X` | Feche a janela ou o aviso que está por cima. Se ele abre em toda visita, feche na função `login`. |
 | `chegue na tela clicando no menu` | Troque `page.goto` por `t.menu` ou `t.click`. |
 | `há uma janela do navegador aberta` | Responda com `t.accept()` ou `t.dismiss()`. |
 | `a tela é a de login` | Confira a função `login`, ou rode `run login`. |
