@@ -11,7 +11,8 @@ export async function launch(opts: LaunchOptions = {}): Promise<Browser> {
     executablePath,
     channel: executablePath ? undefined : process.env.FV_BROWSER_CHANNEL || "chromium",
     ...opts,
-    args: ["--lang=pt-BR", ...(opts.args ?? [])],
+    // https://localhost com certificado de desenvolvimento (ASP.NET, Vite): aceita só neste computador, e não em outro endereço
+    args: ["--lang=pt-BR", "--allow-insecure-localhost", ...(opts.args ?? [])],
     env: { ...(process.env as Record<string, string>), LANGUAGE: "pt_BR" }, // no Linux o idioma vem daqui; no macOS, do sistema
   });
   if (opts.headless !== false) yieldCpu(browser);
