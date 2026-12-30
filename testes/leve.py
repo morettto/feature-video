@@ -15,9 +15,10 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "feature-video" / 
 sys.path.insert(0, str(SCRIPTS))
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
+from ctranslate2 import get_supported_compute_types  # noqa: E402
 from faster_whisper.transcribe import Word  # noqa: E402
 from speech_text import spoken  # noqa: E402
-from voice_clone import number_pause  # noqa: E402
+from voice_clone import ASR_DIR, number_pause  # noqa: E402
 
 FRASES = [
     "Critério 3: Vincular uma operadora pela tela da tabela.",
@@ -64,6 +65,10 @@ else:
         edges = [x for w in words for x in (w["startMs"], w["endMs"])]
         if edges != sorted(edges) or edges[0] < 0 or edges[-1] > sf.info(j["dst"]).duration * 1000 + 1:
             errors.append(f"tempo das palavras fora de ordem ou fora do áudio: {j['text']}")
+if "int8" in get_supported_compute_types("cpu"):
+    sizes = {f.name: f.stat().st_size >> 20 for f in ASR_DIR.glob("model.bin*")}
+    if list(sizes) != ["model.bin"] or sizes["model.bin"] > 1000:
+        errors.append(f"o Whisper devia estar guardado em int8, com metade do tamanho: {sizes} MB")
 for e in errors:
     print(f"FALHOU: {e}")
 sys.exit(1 if errors else 0)

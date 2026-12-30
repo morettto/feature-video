@@ -360,6 +360,71 @@ def _enable_nvidia_dlls() -> None:
         pass
 
 
+def slim(model: Path) -> None:
+    """Guarda o Whisper em int8, que é como ele roda na CPU. O arquivo publicado é float16, e a biblioteca refazia esta mesma
+    conta a cada abertura: 4 s e 1,9 GB de memória, contra 1 s e 1,1 GB. Se algo falhar (disco cheio, arquivo em uso por
+    outra geração), fica o original, que também serve. Formato: `ctranslate2/specs/model_spec.py`, versão 6."""
+    import struct
+
+    import numpy as np
+
+    if model.stat().st_size < 1.2e9:
+        return
+    part = model.with_name("model.bin.part")
+    try:
+        part.unlink(missing_ok=True)
+        with open(model, "rb") as src, open(part, "xb") as dst:
+
+            def read(kind: str) -> tuple:
+                return struct.unpack(f"<{kind}", src.read(struct.calcsize(f"<{kind}")))
+
+            def name() -> bytes:
+                return src.read(*read("H"))
+
+            def put(*names: bytes) -> None:
+                dst.write(b"".join(struct.pack("<H", len(n)) + n for n in names))
+
+            def tensor(n: bytes, dims: tuple, kind: int, data: bytes) -> None:
+                put(n)
+                dst.write(struct.pack(f"<B{len(dims)}IBI", len(dims), *dims, kind, len(data)) + data)
+
+            version, spec, (revision, count) = *read("I"), name(), read("II")
+            if version != 6:
+                return
+            dst.write(struct.pack("<I", version))
+            put(spec)
+            dst.write(struct.pack("<I", revision))
+            total_at = dst.tell()
+            dst.write(struct.pack("<I", 0))
+            scales = {}
+            for _ in range(count):
+                n, dims, (kind, size) = name(), read(f"{read('B')[0]}I"), read("BI")
+                data = src.read(size)
+                if kind == 4 and len(dims) == 2 and n.endswith(b"/weight\0"):
+                    w = np.frombuffer(data, np.float16).reshape(dims).astype(np.float32)
+                    top = np.abs(w).max(axis=1)
+                    scale = (127 / np.where(top == 0, 127, top)).astype(np.float32)
+                    kind, data = 1, np.rint(w * scale[:, None]).astype(np.int8).tobytes()
+                    scales[n] = n[:-1] + b"_scale\0"
+                    tensor(scales[n], dims[:1], 0, scale.tobytes())
+                tensor(n, dims, kind, data)
+            aliases = [(name(), name()) for _ in range(*read("I"))]
+            aliases += [(alias[:-1] + b"_scale\0", scales[n]) for alias, n in aliases if n in scales]
+            dst.write(struct.pack("<I", len(aliases)))
+            for pair in aliases:
+                put(*pair)
+            dst.seek(total_at)
+            dst.write(struct.pack("<I", count + len(scales)))
+        part.replace(model)
+    except OSError:
+        pass
+    finally:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def asr() -> Any:
     global _asr
     if _asr is None:
@@ -378,6 +443,8 @@ def asr() -> Any:
             from ctranslate2 import get_supported_compute_types
 
             kind = "int8" if "int8" in get_supported_compute_types("cpu") else "auto"  # o Windows em ARM não tem int8
+            if kind == "int8":
+                slim(ASR_DIR / "model.bin")
             _asr = WhisperModel(str(ASR_DIR), device="cpu", compute_type=kind, cpu_threads=max(2, (os.cpu_count() or 4) // 2))
     return _asr
 
