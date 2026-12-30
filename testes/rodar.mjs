@@ -1,7 +1,7 @@
 /**
  * rodar.mjs - testes da skill. Uso: node testes/rodar.mjs [unidade] [portoes] [video] [auditar] [voz] [leve] [numeros]
  *
- *   unidade   contas do vídeo, leitura de números e tipos, sem navegador (segundos)
+ *   unidade   contas do vídeo, leitura de números, tipos e serviço de voz que cai, sem navegador (segundos)
  *   portoes   33 roteiros com defeito, que a skill precisa recusar com a mensagem certa; tudo que o vídeo desenha, com os
  *             maiores textos aceitos; abas, arquivos, PDF, campos com calendário e critérios que atrapalham um ao outro
  *             (~2 min)
@@ -93,6 +93,7 @@ const tests = {
     const codes = await Promise.all([
       tsx("unidade"),
       run(python, [path.join(SKILL, "studio", "scripts", "speech_text.py")], { env: { PYTHONUTF8: "1" } }),
+      run(python, [path.join(HERE, "voz-instavel.py")], { env: { PYTHONUTF8: "1" } }),
       run(process.execPath, [path.join(dir, "node_modules", "typescript", "bin", "tsc"), "--noEmit"], { cwd: dir }),
     ]);
     return codes.find(Boolean) ?? 0;

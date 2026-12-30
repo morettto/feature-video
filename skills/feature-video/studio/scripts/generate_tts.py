@@ -43,7 +43,9 @@ AUDIO = STUDIO / "tmp" / "audio"
 FV_HOME = Path(os.environ.get("FV_HOME") or Path.home() / ".feature-video")
 RATE = "-4%"  # um pouco mais calmo que o padrão: quem assiste acompanha a tela junto
 PARALLEL = 6
-TRIES = 4
+# (espera depois da falha, paciência com o silêncio), em segundos. O áudio começa a chegar em 1 s; a frase que passa disso às
+# vezes leva 17 s, e pedir de novo é mais rápido. O serviço é gratuito e oscila: já derrubou 7 de 24 frases num minuto.
+ATTEMPTS = ((2, 6), (5, 10), (10, 20), (20, 20), (0, 30))
 
 
 class Fail(Exception):
@@ -65,6 +67,13 @@ def chosen_voice() -> tuple[str | None, str]:
 # Voz neural                                                                  #
 # --------------------------------------------------------------------------- #
 
+def unreachable(exc: BaseException) -> bool:
+    """O serviço nem atendeu: sem internet, ou com um proxy no caminho. Insistir não resolve, ao contrário de uma queda."""
+    import aiohttp
+
+    return isinstance(exc, aiohttp.ClientError) and getattr(exc, "status", 0) < 429
+
+
 def network_hint(exc: BaseException) -> str:
     text = f"{type(exc).__name__} {exc}".lower()
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
@@ -72,6 +81,8 @@ def network_hint(exc: BaseException) -> str:
         if proxy:
             return "o proxy de HTTPS_PROXY recusou a conexão com speech.platform.bing.com (WebSocket). Peça a liberação do endereço ou use a voz clonada, que não usa internet"
         return "o serviço do Edge recusou a conexão (403). Rode o setup de novo: ele atualiza o edge-tts"
+    if not unreachable(exc):
+        return "O serviço de voz do Edge está instável. Rode de novo daqui a pouco: só as frases que faltam são pedidas. A voz clonada não depende dele"
     if any(k in text for k in ("connect", "dns", "name or service", "timeout", "ssl", "websocket", "proxy")):
         return "sem acesso a speech.platform.bing.com (WebSocket). Confira internet, proxy ou VPN, ou use a voz clonada, que não usa internet"
     return ""
@@ -82,10 +93,13 @@ async def speak_edge(line: dict[str, Any], voice: str) -> None:
 
     dst = Path(line["dst"])
     last: BaseException | None = None
-    for attempt in range(TRIES):
+    for n, (pause, patience) in enumerate(ATTEMPTS):
         audio, heard = bytearray(), []
         try:
-            stream = edge_tts.Communicate(line["say"], voice, rate=RATE, boundary="WordBoundary", proxy=os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"))
+            stream = edge_tts.Communicate(
+                line["say"], voice, rate=RATE, boundary="WordBoundary", connect_timeout=patience, receive_timeout=patience,
+                proxy=os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"),
+            )
             async for chunk in stream.stream():
                 if chunk["type"] == "audio":
                     audio += chunk["data"]
@@ -98,7 +112,9 @@ async def speak_edge(line: dict[str, Any], voice: str) -> None:
             return
         except Exception as exc:
             last = exc
-            await asyncio.sleep(0.8 * (attempt + 1))
+            if n == 2 and unreachable(exc):
+                break
+            await asyncio.sleep(pause)
     assert last is not None
     raise last
 
