@@ -310,6 +310,9 @@ export class Screen {
       const a = this.lastAction();
       if (a) a.popup = downloadPopup(d.suggestedFilename());
     });
+    // Quem ouve "filechooser" impede a janela de arquivos do sistema. Pedido só na hora do clique, em computador lento o
+    // clique chegava antes e a janela de verdade abria. Assim vale desde o começo.
+    page.on("filechooser", () => undefined);
     page.on("popup", (p) => {
       const enter = async () => {
         await p.waitForLoadState("domcontentloaded").catch(() => undefined);
@@ -323,7 +326,12 @@ export class Screen {
     page.on("close", () => {
       if (this.current === page && previous && !previous.isClosed()) {
         this.current = previous;
-        this.turn(this.navigation.then(() => whileOpen(previous, () => this.cast.attach(previous))));
+        const back = async () => {
+          // no Linux, fechar a aba deixa a página de trás 2 px mais alta. Pedir o mesmo tamanho não faz nada: muda e volta
+          for (const less of [1, 0]) await previous.setViewportSize({ ...VIEWPORT, height: VIEWPORT.height - less });
+          await this.cast.attach(previous);
+        };
+        this.turn(this.navigation.then(() => whileOpen(previous, back)));
       }
     });
   }

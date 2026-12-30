@@ -106,7 +106,8 @@ STEP_SCHEDULE = (10, 14, 16)
 TRIES = 4
 UNIT_CHARS = 190  # frases faladas juntas (~13 s): gerar 13 s custa quase o mesmo que gerar 3 s
 # O motor leve só aproveita um núcleo por frase: rende mais falar algumas ao mesmo tempo do que dar mais núcleos a uma.
-SPEAKERS = max(1, min(3, (os.cpu_count() or 4) // 4))
+# Com 4 threads, falar 2 por vez foi de 7% a 28% mais rápido do que 1 em oito máquinas diferentes.
+SPEAKERS = max(1, min(3, (os.cpu_count() or 4) // 2))
 SPEED = 0.95  # um pouco mais calmo que a gravação de referência: quem assiste acompanha a tela junto
 
 
