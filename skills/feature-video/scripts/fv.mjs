@@ -957,7 +957,7 @@ async function runAll(ctx) {
   m.criteria.forEach((c, i) => out(`  ${fmtSec(starts[c.id] / 30).padStart(6)}     ${i + 1}. ${c.name}`));
   out(`  voz        ${m.voice}`);
   for (const n of m.notes) out(`  atenção    ${n}`);
-  if (!version?.state && Date.parse(m.recordedAt) < t0) out(`  atenção    parte das telas foi gravada às ${new Date(m.recordedAt).toLocaleTimeString("pt-BR", { timeStyle: "short" })} e reaproveitada. Se o sistema mudou depois disso, rode "run clean" e gere de novo`);
+  if (!version?.state && Date.parse(m.recordedAt) < t0) out(`  atenção    telas gravadas às ${new Date(m.recordedAt).toLocaleTimeString("pt-BR", { timeStyle: "short" })} foram reaproveitadas. Se o sistema mudou depois disso, rode "run clean" e gere de novo`);
   out(`  tempo      ${fmtSec(total)}  (${Object.entries(times).map(([k, v]) => `${label[k]} ${String(v).replace(".", ",")}s`).join(", ")})`);
   return 0;
 }

@@ -77,7 +77,7 @@ def unreachable(exc: BaseException) -> bool:
 def network_hint(exc: BaseException) -> str:
     text = f"{type(exc).__name__} {exc}".lower()
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-    if any(k in text for k in ("403", "forbidden", "skew")):
+    if getattr(exc, "status", 0) == 403 or "skew" in text:  # pelo código, e não pelo texto: o endereço traz letras e números sorteados
         if proxy:
             return "o proxy de HTTPS_PROXY recusou a conexão com speech.platform.bing.com (WebSocket). Peça a liberação do endereço ou use a voz clonada, que não usa internet"
         return "o serviço do Edge recusou a conexão (403). Rode o setup de novo: ele atualiza o edge-tts"
@@ -130,7 +130,8 @@ async def speak_all_edge(todo: list[dict[str, Any]], voice: str) -> None:
     errors = [r for r in results if isinstance(r, BaseException)]
     if errors:
         first = errors[0]
-        raise Fail(f"{len(errors)} de {len(todo)} frases sem áudio: {type(first).__name__}: {str(first)[:160]}. {network_hint(first)}")
+        what = str(first).split("?")[0][:160]  # sem os códigos sorteados do endereço
+        raise Fail(f"{len(errors)} de {len(todo)} frases sem áudio: {type(first).__name__}: {what}. {network_hint(first)}")
 
 
 # --------------------------------------------------------------------------- #

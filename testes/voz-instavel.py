@@ -13,8 +13,8 @@ queue: list[str] = []  # o que fazer com cada conexão, em ordem; vazia, respond
 
 async def service(request: web.Request) -> web.WebSocketResponse:
     what = queue.pop(0) if queue else "fala"
-    if what == "503":
-        return web.Response(status=503)
+    if what.isdigit():
+        return web.Response(status=int(what))
     ws = web.WebSocketResponse()
     await ws.prepare(request)
     await ws.receive()
@@ -51,10 +51,11 @@ async def main() -> int:
             ("fica mudo duas vezes", ["muda"] * 2, port, None),
             ("responde 503 quatro vezes", ["503"] * 4, port, None),
             ("não volta mais", ["cai"] * 99, port, "instável"),
-            ("ninguém atende", [], 9, "sem acesso"),
+            ("recusa com 403", ["403"] * 99, port, "(403)"),
+            ("ninguém atende", [], "9/403", "sem acesso"),
         ]:
             queue[:] = events
-            lib.WSS_URL = f"ws://127.0.0.1:{url}/voz?a=b"
+            lib.WSS_URL = f"ws://127.0.0.1:{url}/voz?a=403"
             dst, t, error = Path(tmp) / f"{name}.mp3", time.time(), None
             try:
                 await tts.speak_all_edge([{"say": FALA, "text": FALA, "dst": str(dst)}], "pt-BR-AntonioNeural")
