@@ -96,7 +96,11 @@ if (require.main === module) {
         process.exit(1);
       }
       const all = lines(v);
-      fs.writeFileSync(path.join(TMP, "falas.json"), JSON.stringify({ app: v.app, locale: v.context?.locale, pronounce: v.pronounce ?? {}, lines: all }, null, 1));
+      // App em inglês: o reconhecedor que confere a voz clonada escreve "Mark as paid" como soa em português. As palavras
+      // que o roteiro usa para achar os elementos são rótulos da tela, e a grafia delas não conta como erro de fala.
+      const code = v.criteria.flatMap((c) => c.steps.map((s) => `${s.do} ${s.show} ${s.has} ${s.gone}`)).join(" ");
+      const names = /^en/i.test(v.context?.locale ?? "") ? [...new Set(code.match(/\p{L}+/gu))] : undefined;
+      fs.writeFileSync(path.join(TMP, "falas.json"), JSON.stringify({ app: v.app, locale: v.context?.locale, names, pronounce: v.pronounce ?? {}, lines: all }, null, 1));
       const letters = all.reduce((n, l) => n + l.text.length, 0);
       console.log(`[roteiro] ${v.criteria.length} critério(s), ${all.length} frases, vídeo de ~${Math.round((letters / 14.5 + all.length * 0.45) / 6) / 10} min`);
     })

@@ -30,6 +30,7 @@ HZ, FPS, W, H = 16000, 30, 160, 90
 studio = Path(sys.argv[1]).resolve()
 manifest = json.loads((studio / "tmp" / "manifest.json").read_text(encoding="utf-8"))
 script = json.loads((studio / "tmp" / "falas.json").read_text(encoding="utf-8"))
+names = [*script.get("names", []), *script.get("pronounce", {})]
 text = {x["id"]: canonical(x["text"], script.get("locale") or "pt-BR") for x in script["lines"]}
 mp4 = studio / manifest["out"] / f"{Path(manifest['out']).name}.mp4"
 ffmpeg = next((studio / ".venv").rglob("ffmpeg-*"))
@@ -108,10 +109,10 @@ for _, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [w for _, w in ref], [fol
         said[ref[i1 + (j - j1) * (i2 - i1) // (j2 - j1) if i2 > i1 else max(0, i1 - 1)][0]] += heard_words[j]
 wrong = 0
 for (line, t), end, heard in zip(spans, ends, map(str.strip, said)):
-    n = errors(text[line], heard, script.get("pronounce"))
+    n = errors(text[line], heard, names)
     if n > 1:  # no meio do vídeo o reconhecedor escreve "40 e 8217" para um "48217" bem falado: ouve a frase de novo, sozinha
         alone = "".join(w.word for w in voice.transcribe(sound[int(max(0, t - 0.1) * HZ) : int((end - 0.1) * HZ)], HZ, words=True)).strip()
-        n, heard = min((n, heard), (errors(text[line], alone, script.get("pronounce")), alone))
+        n, heard = min((n, heard), (errors(text[line], alone, names), alone))
     if n > 1:
         wrong += 1
         print(f"  {'NÚMERO' if n > 99 else f'{n} letras':>9}  {line}\n             roteiro: {text[line]}\n             ouvido:  {heard}")

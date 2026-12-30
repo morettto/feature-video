@@ -170,11 +170,12 @@ def main() -> int:
     who = clone_id(clone) if clone else f"{voice}{RATE}"
     AUDIO.mkdir(parents=True, exist_ok=True)
     lines, seen, locale = [], set(), data.get("locale") or "pt-BR"
+    names = [*data.get("names", []), *data.get("pronounce", {})]
     for line in data["lines"]:
         text = " ".join(line["text"].split())
         say = spoken(text, data.get("pronounce"), locale)
         key = hashlib.sha1(json.dumps([text, say, who], ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
-        lines.append({**line, "text": text, "ref": canonical(text, locale), "say": say, "dst": str(AUDIO / f"{key}.{'wav' if clone else 'mp3'}")})
+        lines.append({**line, "text": text, "ref": canonical(text, locale), "names": names, "say": say, "dst": str(AUDIO / f"{key}.{'wav' if clone else 'mp3'}")})
     todo = []
     for x in lines:
         if x["dst"] not in seen and not ready(x):

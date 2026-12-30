@@ -734,7 +734,7 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
 
 
 def cmd_speak(name: str, jobs_file: str) -> int:
-    """Fala cada frase com a voz da pessoa e confere. jobs: [{id, group, text, say, dst, ref?}], com `text` como aparece
+    """Fala cada frase com a voz da pessoa e confere. jobs: [{id, group, text, say, dst, ref?, names?}], com `text` como aparece
     escrito e `say` por extenso. Cada frase aprovada vira <dst> (WAV) e <dst>.json (tempo das palavras) na hora:
     se o processo for interrompido, quem chamou refaz só o que falta."""
     import numpy as np
@@ -807,7 +807,7 @@ def cmd_speak(name: str, jobs_file: str) -> int:
             for j, part, words, at in pieces(unit, y, heard):
                 said = "".join(w.word for w in words).strip()
                 split = number_pause(part, SR, [replace(w, start=w.start - at, end=w.end - at) for w in words]) > 0.15
-                bad = errors(j.get("ref") or j["text"], said) + (broken if split else 0)
+                bad = errors(j.get("ref") or j["text"], said, j.get("names")) + (broken if split else 0)
                 if j["id"] not in best or bad < best[j["id"]][0]:
                     timed = align(j["text"], [{"word": w.word.strip(), "startMs": (w.start - at) * 1000, "endMs": (w.end - at) * 1000} for w in words])
                     if timed:  # o Whisper erra a ponta da frase em até 0,8 s, e o clique espera a última palavra: quem manda é o som
@@ -848,7 +848,7 @@ def cmd_speak(name: str, jobs_file: str) -> int:
     log(f"{count} gerações, {time.time() - t0:.0f}s")
     if left:
         fail(
-            "a voz não conseguiu falar direito estas frases, mesmo repetindo. Reescreva cada uma com outras palavras (ou ensine o nome em `pronounce`):\n  - "
+            "a voz não conseguiu falar direito estas frases, mesmo repetindo. Reescreva cada uma com outras palavras (ou ensine o nome em `pronounce`; app em inglês pede context: { locale: \"en-US\" }):\n  - "
             + "\n  - ".join(f"\"{j['text']}\" ({best[j['id']][1] if j['id'] in best else 'sem fala'})" for j in left.values()),
             5,
         )

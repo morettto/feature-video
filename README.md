@@ -55,7 +55,7 @@ O comando para e diz o que corrigir quando uma destas conferências falha:
 - **Caminho.** Todo critério começa na página inicial e chega à tela pelo menu. Endereço direto é recusado.
 - **Prova.** Todo critério termina com um resultado destacado na tela.
 - **Clique.** A frase precisa dizer o nome do que é clicado, e o clique acontece quando a voz diz esse nome.
-- **Voz clonada.** Cada frase é transcrita e comparada com o roteiro. Um número diferente, ou dito com uma pausa no meio, reprova a fala.
+- **Voz clonada.** Cada frase é transcrita e comparada com o roteiro. Um número diferente, um número dito com uma pausa no meio ou um nome que faltou reprova a fala.
 - **Texto do quadro.** Um título, um nome ou uma legenda que não cabe é recusado, em vez de sair cortado.
 - **Imagem.** Todos os quadros passam por uma busca de piscadas, e o arquivo final é aberto e medido.
 

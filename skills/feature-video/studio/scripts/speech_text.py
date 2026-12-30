@@ -11,7 +11,7 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
-from typing import Any
+from typing import Any, Iterable
 
 _UN = "zero um dois três quatro cinco seis sete oito nove dez onze doze treze catorze quinze dezesseis dezessete dezoito dezenove".split()
 _DEZ = "_ _ vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split()
@@ -386,23 +386,24 @@ def distance(a: str, b: str) -> int:
     return prev[-1]
 
 
-def errors(text: str, heard: str, pronounce: dict[str, str] | None = None) -> int:
-    """Letras que saíram diferentes na fala; número trocado vale 100. Nome próprio que o reconhecedor escreve do jeito
-    dele não conta. Até 1 é ruído do reconhecedor; acima disso vale falar de novo."""
+def errors(text: str, heard: str, names: Iterable[str] | None = None) -> int:
+    """Letras que saíram diferentes na fala; número trocado vale 100. Nome próprio, ou de `names`, que o reconhecedor
+    escreve do jeito dele não conta, desde que algo do tamanho do nome tenha sido dito: nome engolido é erro. Até 1 é
+    ruído do reconhecedor; acima disso vale falar de novo."""
     for mail in re.findall(r"[\w.+-]+@[\w.-]+\w", text):  # "ana arroba exemplo ponto com" volta do reconhecedor como "ana.exemplo.com"
         heard = re.sub(r"[^\w\s]+".join(re.split(r"\W+", mail)), mail, heard, flags=re.I)
     text, heard = canonical(text), canonical(heard)
     if not re.search(r"R\$|\brea(?:l|is)\b", text):  # "o Valor com 320,50" volta do reconhecedor como "o valor com R$ 320,50"
         heard = heard.replace("R$", "")
     text, heard = roman(text), roman(heard)
-    names = {fold(w) for w in re.findall(r"(?<=[a-zà-ÿ\d,;:)] )[A-ZÀ-Ý][\w-]+", text)} | {fold(w) for k in (pronounce or {}) for w in k.split()}
+    known = {fold(w) for w in re.findall(r"(?<=[a-zà-ÿ\d,;:)] )[A-ZÀ-Ý][\w-]+", text)} | {fold(w) for k in (names or ()) for w in k.split()}
     a = [fold(w) for w in spoken(text).split() if fold(w)]
     b = [fold(w) for w in spoken(heard).split() if fold(w)]
     wrong = 0 if same_numbers(text, heard) else 100
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if tag == "equal" or (i2 > i1 and all(w in names for w in a[i1:i2])):
-            continue
-        wrong += distance("".join(a[i1:i2]), "".join(b[j1:j2]))
+        want, got = "".join(a[i1:i2]), "".join(b[j1:j2])
+        if tag != "equal" and not (2 * len(got) > len(want) > 0 and all(w in known for w in a[i1:i2])):
+            wrong += distance(want, got)
     return wrong
 
 
@@ -562,6 +563,8 @@ def demo() -> None:
     assert errors("Preencho o Valor com 1.250,00.", "Preencho o valor com R$ 1.250.") == 0
     assert errors("Preencho o Valor com 320,50.", "Preencho o valor com R$ 320,50.") == 0
     assert errors("O item custa 100 reais.", "O item custa R$ 100.") == 0
+    assert errors("Clico em Salvar.", "Clico em.") > 2 and errors("No menu Vendas, eu abro Pedidos.", "No menu, eu abro Pedidos.") > 2  # nome engolido
+    assert errors("Clico em Mark as paid, e a lista muda.", "Clico em marcas page, e a lista muda.", ["Mark", "as", "paid"]) == 0
     assert errors("O total é $1,250.90.", "O total é 1.250 dólares e 90 centavos.") == 0
     assert errors("O total é $1,250.90.", "O total é US$ 1.250,90.") == 0
     assert errors("A receita é de R$ 1,2 mi.", "A receita é de 1,2 milhão de reais.") == 0

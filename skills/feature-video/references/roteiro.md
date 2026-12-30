@@ -217,7 +217,7 @@ Com SSO, segundo fator ou certificado, rode `run login <endereço>`. A pessoa en
 | `X já rodou antes e mandou dados ao servidor` | Os dados podem ter ficado mudados desde a geração anterior. Desfaça a mudança em `prepare` ou `cleanup` de X. |
 | `enquanto X gravava, Y mandou dados ao servidor` | Se isso muda o que X mostra, marque `alone: true` em Y. Se não muda, ignore essa linha. |
 | `ERRO INTERNO da skill` | O roteiro não é a causa, e o comando já tentou duas vezes. Mostre as linhas ao usuário. |
-| `a voz não conseguiu falar direito estas frases` | Reescreva a frase com outras palavras, ou ensine o nome em `pronounce`. |
+| `a voz não conseguiu falar direito estas frases` | Reescreva a frase com outras palavras, ou ensine o nome em `pronounce`. App em inglês pede `context: { locale: "en-US" }`, para o rótulo da tela não ser conferido como português. |
 
 Cada falha de gravação guarda um print em `tmp/raw/<critério>.erro.png`. Olhe esse print antes de mudar o roteiro.
 
