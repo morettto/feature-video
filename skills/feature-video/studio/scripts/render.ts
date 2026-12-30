@@ -15,7 +15,7 @@ import path from "node:path";
 import { APP, bend, BODY, CANVAS, CAPTIONS, caption, criterionCard, criterionIndex, CURSOR, cursorSheet, introCard, notes, notices, outroCard, rail, RAIL } from "../src/frames";
 import { FPS, SCALE, type Chapter, type Manifest, type Move } from "../src/types";
 import { Canvas } from "./canvas";
-import { AUDIO_HZ, ffmpeg, limiter, sumExpr, workersFor } from "./media";
+import { AUDIO_HZ, ffmpeg, limiter, move, remove, sumExpr, workersFor } from "./media";
 import { delivered, RAW, STUDIO, TMP } from "./video";
 
 const PARTS = path.join(TMP, "trechos");
@@ -155,7 +155,7 @@ async function encode(p: Part, file: string): Promise<void> {
   // setts: o último quadro às vezes sai do filtro com duração zero e o MP4 o esconde na emenda
   const written = await ffmpeg([...p.inputs, "-/filter_complex", script, "-map", "[tela]", "-frames:v", String(p.frames), ...x264, "-bsf:v", `setts=duration=1/(${FPS}*TB)`, `${file}.parte.mp4`]);
   if (written !== p.frames) throw new Error(`${p.name}: ${written} quadros, esperava ${p.frames}`);
-  fs.renameSync(`${file}.parte.mp4`, file);
+  await move(`${file}.parte.mp4`, file);
 }
 
 /* ------------------------------------------------------------------ */
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
         reused++;
         return file;
       }
-      for (const f of fs.readdirSync(PARTS)) if (f.startsWith(`${part.name}-`)) fs.rmSync(path.join(PARTS, f)); // versão antiga deste trecho
+      for (const f of fs.readdirSync(PARTS)) if (f.startsWith(`${part.name}-`)) remove(path.join(PARTS, f)); // versão antiga deste trecho
       await slot(() => encode(part, file));
       return file;
     }));
@@ -222,10 +222,12 @@ async function main(): Promise<void> {
     log(`${files.length} trechos montados${reused ? `, ${reused} reaproveitados` : ""}`);
 
     const list = path.join(PARTS, "trechos.txt");
+    const ready = path.join(PARTS, "pronto.mp4"); // o vídeo anterior só sai do lugar quando o novo passou na conferência
     const frames = jobs.map(({ c, app }) => (app ? c.frames - c.card : c.card));
     fs.writeFileSync(list, files.map((f, i) => `file '${path.basename(f)}'\nduration ${(frames[i] / FPS).toFixed(6)}`).join("\n"));
-    await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-i", audio, "-i", chapterMarks(m), "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "2", "-map_chapters", "2", "-c", "copy", "-movflags", "+faststart", video]);
-    await checkTiming(video, total);
+    await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-i", audio, "-i", chapterMarks(m), "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "2", "-map_chapters", "2", "-c", "copy", "-movflags", "+faststart", ready]);
+    await checkTiming(ready, total);
+    await move(ready, video);
     log(`${Math.floor(total / FPS / 60)}:${String(Math.round((total / FPS) % 60)).padStart(2, "0")} de vídeo, ${(fs.statSync(video).size / 2 ** 20).toFixed(1)} MB -> ${path.relative(STUDIO, video)}`);
   } finally {
     await canvas.close();

@@ -15,7 +15,7 @@ import { Cast } from "./cast";
 import { INIT_SCRIPT } from "./dom";
 import { plain, sameWord, unseen } from "./facts";
 import { guard, scope } from "./guard";
-import { limiter, sleep, workersFor } from "./media";
+import { limiter, remove, sleep, workersFor } from "./media";
 import { Screen } from "./screen";
 import { SESSION } from "./login";
 import { loadVideo, RAW, SCRIPT, TMP } from "./video";
@@ -277,7 +277,7 @@ export async function record(v: Video): Promise<string[]> {
   const problems: string[] = [];
   const todo: [Criterion[], string[]][] = [];
   const ids = v.criteria.map((c) => c.id);
-  for (const n of fs.readdirSync(RAW)) if (!ids.includes(n.replace(/\.(json|erro\.png)$/, ""))) fs.rmSync(path.join(RAW, n), { recursive: true, force: true }); // de outro roteiro
+  for (const n of fs.readdirSync(RAW)) if (!ids.includes(n.replace(/\.(json|erro\.png)$/, ""))) remove(path.join(RAW, n)); // de outro roteiro
   for (const group of groupsOf(v)) {
     const keys = keysOf(group, v);
     const old = group.map((c) => saved(c.id));
@@ -287,7 +287,7 @@ export async function record(v: Video): Promise<string[]> {
       group.forEach((c, i) => problems.push(...review(c, old[i]!)));
       continue;
     }
-    for (const c of group) for (const f of [`${c.id}.json`, `${c.id}.erro.png`]) fs.rmSync(path.join(RAW, f), { force: true });
+    for (const c of group) for (const f of [`${c.id}.json`, `${c.id}.erro.png`]) remove(path.join(RAW, f));
     todo.push([group, keys]);
   }
   todo.sort((a, b) => b[0].flatMap((c) => c.steps).length - a[0].flatMap((c) => c.steps).length); // o mais longo primeiro

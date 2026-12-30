@@ -27,7 +27,21 @@ export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
  */
 export function emptyDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
-  for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+  for (const n of fs.readdirSync(dir)) remove(path.join(dir, n));
+}
+
+/** No Windows, o antivírus e o OneDrive seguram por um instante um arquivo que acabou de ser escrito: as duas funções insistem. */
+export const remove = (file: string) => fs.rmSync(file, { recursive: true, force: true, maxRetries: 10 });
+
+export async function move(from: string, to: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (e) {
+      if (i === 20) throw new Error(`não consegui gravar ${to} (${(e as NodeJS.ErrnoException).code}). Se ele está aberto em outro programa, como um player de vídeo, peça para fechar e rode de novo`);
+      await sleep(250);
+    }
+  }
 }
 
 /**
