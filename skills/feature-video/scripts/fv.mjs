@@ -1616,7 +1616,7 @@ async function main() {
       }
       if (!exists(scriptPath(ctx))) {
         out("\nESTUDIO PRONTO. Falta o roteiro deste vídeo: .feature-video-studio/tmp/roteiro.ts (formato em references/roteiro.md, na pasta da skill).");
-        if (exists(path.join(ctx.studioDir, "tmp", "storyboard.json"))) out("Há um roteiro da versão 4 em tmp/storyboard.json: aproveite o conteúdo e escreva no formato novo.");
+        if (exists(path.join(ctx.studioDir, "tmp", "storyboard.json"))) out("Há um roteiro de uma versão anterior em tmp/storyboard.json: aproveite o conteúdo e escreva no formato novo.");
         out(`Depois: node ${fvRef(ctx)} run all`);
         return 0;
       }

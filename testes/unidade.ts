@@ -43,6 +43,9 @@ test("sinal do valor", () => {
   for (const screen of ["Saldo -R$ 50,00", "Saldo R$ -50,00", "Saldo (R$ 50,00)", "Saldo −50,00"]) assert.deepEqual(missing(factsIn("O saldo fica em -R$ 50,00."), screen, known), [], screen);
   assert.deepEqual(missing(factsIn("O saldo fica em -R$ 50,00."), "Saldo R$ 50,00", known), ["-50,00"]);
   assert.deepEqual(missing(factsIn("A variação é de -5%."), "Variação 5%", known), ["-5"]);
+  assert.deepEqual(missing(factsIn("O saldo fica em -$50.00."), "Balance -$50.00", known), []);
+  assert.deepEqual(missing(factsIn("O saldo fica em $50.00."), "Balance $500.00", known), ["50.00"]);
+  assert.deepEqual(missing(factsIn("O saldo fica em -$50.00."), "Balance $50.00", known), ["-50.00"]);
   assert.deepEqual(missing(factsIn("O chamado CA-215 e o saldo de R$ 50,00."), "CA-215 R$ 50,00", known), []);
 });
 test("nome que não está na tela", () => assert.deepEqual(missing(factsIn("A lista traz a Alfa Saúde."), "Beta Vida", known), ["Alfa", "Saúde"]));

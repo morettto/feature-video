@@ -15,10 +15,20 @@ export const LIMITS = { title: 90, before: 170, after: 170, goal: 150, name: 90,
 const RESULT = /\b(aparecem?|mostram?|exibem?|listam?|trazem|traz|avisam?|informam?|bloqueiam?|impedem?|recusam?|passam? a|voltam? a|mudam?|somem|some|desaparecem?|atualizam?|calculam?|gravam?|registram?|ficam?|continuam?|permanecem?|vencem?|usam?|valem?|recebem?)\b/;
 const LONG_NUMBER = /\b(onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzent[oa]s|trezent[oa]s|quatrocent[oa]s|quinhent[oa]s|seiscent[oa]s|setecent[oa]s|oitocent[oa]s|novecent[oa]s)\b|(?<!\d )\b(mil|milhao|milhoes|bilhao|bilhoes)\b/;
 
+/** Só pode ser o formato americano: "1,250.90", "$12,500", "12/30/2026", "3:45 PM". */
+const AMERICAN = /\d,\d{3}\.\d|(?<!R)[$€£]\s?\d{1,3},\d{3}(?!\d|[.,]\d)|\b(?:0?[1-9]|1[0-2])\/(?:1[3-9]|2\d|3[01])\/(?:19|20)\d\d\b|\d\s?[AP]M\b/;
+/** Só pode ser o formato brasileiro: "12,5", "99,90", "30/12/2026". */
+const BRAZILIAN = /\d,\d{1,2}(?!\d)|\b(?:1[3-9]|2\d|3[01])\/(?:0?[1-9]|1[0-2])\/(?:19|20)\d\d\b/;
+/** "1,234" é mil duzentos e trinta e quatro em inglês e um vírgula 234 em português; "05/06/2026" troca o dia com o mês. */
+const EITHER = /(?<![\d.,]|\d-|[$€£]\s?)[1-9]\d{0,2},\d{3}(?!\d|[.,]\d)/;
+const EITHER_DATE = /(?<![\d/])(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|1[0-2])\/(?:19|20)\d\d\b/;
+
 export function problemsOf(v: Video): string[] {
   const out: string[] = [];
+  const texts: string[] = [];
   const text = (where: string, value: unknown, max: number) => {
     if (typeof value !== "string" || !value.trim()) return void out.push(`${where}: falta o texto`);
+    texts.push(value);
     if (value.length > max) out.push(`${where}: ${value.length} letras, cabem ${max}. Encurte`);
     if (/[|*_`#<>{}\[\]]/.test(value)) out.push(`${where}: tire os símbolos (| * _ \` # < > { } [ ]); a frase é lida em voz alta do jeito que está`);
   };
@@ -68,6 +78,12 @@ export function problemsOf(v: Video): string[] {
       said.add(folded);
     });
   });
+  if (!v.context?.locale) {
+    const find = (what: RegExp) => texts.map((t) => what.exec(t)?.[0]).find(Boolean);
+    const american = find(AMERICAN);
+    const doubt = (american || !find(BRAZILIAN)) && (find(EITHER) ?? (american && find(EITHER_DATE)));
+    if (doubt) out.push(`"${doubt}" é um valor em inglês e outro em português. Diga no roteiro como o app escreve: context: { locale: "en-US" } ou context: { locale: "pt-BR" }`);
+  }
   return out;
 }
 
@@ -80,7 +96,7 @@ if (require.main === module) {
         process.exit(1);
       }
       const all = lines(v);
-      fs.writeFileSync(path.join(TMP, "falas.json"), JSON.stringify({ app: v.app, pronounce: v.pronounce ?? {}, lines: all }, null, 1));
+      fs.writeFileSync(path.join(TMP, "falas.json"), JSON.stringify({ app: v.app, locale: v.context?.locale, pronounce: v.pronounce ?? {}, lines: all }, null, 1));
       const letters = all.reduce((n, l) => n + l.text.length, 0);
       console.log(`[roteiro] ${v.criteria.length} critério(s), ${all.length} frases, vídeo de ~${Math.round((letters / 14.5 + all.length * 0.45) / 6) / 10} min`);
     })

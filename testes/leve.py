@@ -17,7 +17,7 @@ import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 from ctranslate2 import get_supported_compute_types  # noqa: E402
 from faster_whisper.transcribe import Word  # noqa: E402
-from speech_text import spoken  # noqa: E402
+from speech_text import canonical, spoken  # noqa: E402
 from voice_clone import ASR_DIR, number_pause  # noqa: E402
 
 FRASES = [
@@ -47,7 +47,7 @@ out = Path(os.environ["FV_HOME"]) / "frases"
 out.mkdir(parents=True, exist_ok=True)
 for old in out.iterdir():
     old.unlink()
-jobs = [{"id": str(i), "group": "g", "text": t, "say": spoken(t), "dst": str(out / f"{i}.wav")} for i, t in enumerate(FRASES)]
+jobs = [{"id": str(i), "group": "g", "text": t, "ref": canonical(t), "say": spoken(t), "dst": str(out / f"{i}.wav")} for i, t in enumerate(FRASES)]
 (out / "jobs.json").write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
 r = subprocess.run([sys.executable, str(SCRIPTS / "voice_clone.py"), "speak", "--name", sys.argv[1], "--jobs", str(out / "jobs.json")], capture_output=True, encoding="utf-8")
 log = r.stdout + r.stderr

@@ -36,7 +36,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from speech_text import align, spoken  # noqa: E402
+from speech_text import align, canonical, spoken  # noqa: E402
 
 STUDIO = Path(__file__).resolve().parent.parent
 AUDIO = STUDIO / "tmp" / "audio"
@@ -169,12 +169,12 @@ def main() -> int:
     clone, voice = chosen_voice()
     who = clone_id(clone) if clone else f"{voice}{RATE}"
     AUDIO.mkdir(parents=True, exist_ok=True)
-    lines, seen = [], set()
+    lines, seen, locale = [], set(), data.get("locale") or "pt-BR"
     for line in data["lines"]:
         text = " ".join(line["text"].split())
-        say = spoken(text, data.get("pronounce"))
+        say = spoken(text, data.get("pronounce"), locale)
         key = hashlib.sha1(json.dumps([text, say, who], ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
-        lines.append({**line, "text": text, "say": say, "dst": str(AUDIO / f"{key}.{'wav' if clone else 'mp3'}")})
+        lines.append({**line, "text": text, "ref": canonical(text, locale), "say": say, "dst": str(AUDIO / f"{key}.{'wav' if clone else 'mp3'}")})
     todo = []
     for x in lines:
         if x["dst"] not in seen and not ready(x):

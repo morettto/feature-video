@@ -204,6 +204,8 @@ const texts: [string, Partial<Criterion>, RegExp][] = [
   ["nome com prefixo", { name: "Critério 1: valida o CPF" }, /escreva só o nome/],
   ["número por extenso", { steps: [{ ...ok, say: "A lista tem quatrocentas e quinze linhas." }] }, /número em algarismos/],
   ["mil por extenso", { steps: [{ ...ok, say: "O valor passa a ser de mil reais." }] }, /número em algarismos \("mil"\)/],
+  ["valor que muda com o idioma", { steps: [{ ...ok, say: "A lista mostra 1,234 pedidos." }] }, /"1,234" é um valor em inglês e outro em português/],
+  ["data que muda com o idioma", { why: "O total de $1,250.90 vence em 05/06/2026." }, /"05\/06\/2026" é um valor em inglês/],
   ["símbolo lido em voz alta", { why: "O campo `cpf` é obrigatório." }, /tire os símbolos/],
   ["frase comprida demais", { steps: [{ ...ok, say: `A lista ${"mostra mais uma linha e ".repeat(9)}acabou.` }] }, /cabem 150/],
   ["nada na tela", { steps: [{ say: "Agora vem a parte importante." }, ok] }, /nada acontece na tela/],
@@ -253,6 +255,8 @@ async function main(): Promise<void> {
     assert.ok(problems.some((p) => want.test(p)), `"${name}" passou: ${JSON.stringify(problems)}`);
   }
   assert.deepEqual(problemsOf({ ...base, criteria: [{ id: "ca-01", name: "Lista de tabelas", why: "A lista precisa abrir.", steps: [{ say: "Escolho a operadora Vale Sul e clico em Filtrar.", do: (t) => t.press("Enter") }, ok] }] }), [], "roteiro certo foi recusado");
+  const valores = (why: string, context?: { locale: string }) => problemsOf({ ...base, context, criteria: [{ id: "ca-01", name: "Lista de tabelas", why, steps: [ok] }] });
+  assert.deepEqual([valores("São 1,234 pedidos até 05/06/2026.", { locale: "en-US" }), valores("O litro a R$ 5,789, 12,5 kg e $12,500 até 30/12/2026."), valores("O saco de 12,500 kg sai por R$ 45,90 em 05/06/2026.")], [[], [], []], "valor sem dúvida foi recusado");
   console.log(`[portoes] ${texts.length} erros de texto recusados`);
 
   const desenhado = desenhos();

@@ -28,7 +28,7 @@ O roteiro é o arquivo `.feature-video-studio/tmp/roteiro.ts`, com `export defau
 | `login` | Opcional. Entra com usuário de teste, fora do vídeo. Veja [Login](#login). Serve também para fechar um aviso que abre em toda visita. |
 | `sharedData` | Opcional. `true` grava um critério de cada vez, na ordem. |
 | `pronounce` | Opcional. Como a voz deve dizer um nome: `{ "Xpto": "Xis Pê Tê Ó" }`. A legenda não muda. |
-| `context` | Opcional. Opções do navegador: `{ ignoreHTTPSErrors: true }`, `{ colorScheme: "dark" }`. |
+| `context` | Opcional. Opções do navegador: `{ ignoreHTTPSErrors: true }`, `{ colorScheme: "dark" }`. App em inglês pede `{ locale: "en-US" }`: a voz passa a ler `1,234`, `05/06/2026` e `12/30` como o app escreve. |
 
 ### Critério
 
@@ -47,7 +47,7 @@ O roteiro é o arquivo `.feature-video-studio/tmp/roteiro.ts`, com `export defau
 
 | Campo | Regra |
 |---|---|
-| `say` | Uma frase completa, até 150 letras, com números em algarismos. |
+| `say` | Uma frase completa, até 150 letras. Números, valores e datas vão em algarismos, como na tela: `R$ 1.250,90`, `R$ 1,2 mi`, `30 de dez. de 2026`, `$1,250.90`, `3:45 PM`. |
 | `do` | De uma a três ações de `t`. Sem ação, o passo mostra o que já está na tela. |
 | `show` | A prova: o elemento que a frase descreve. Precisa casar com um só elemento visível. |
 | `has` | O texto que a prova contém, ou uma lista. Obrigatório com `show`, a não ser que haja `count`. Aceita expressão regular. |
@@ -212,6 +212,7 @@ Com SSO, segundo fator ou certificado, rode `run login <endereço>`. A pessoa en
 | `a tela é a de login` | Confira a função `login`, ou rode `run login`. |
 | `Ns de silêncio depois da frase` | O passo demora mais que a fala. Fale um pouco mais nele ou divida as ações. |
 | `texto não coube no quadro`, `não cabem juntos` | A mensagem diz qual cartão e qual texto. Encurte esse texto. Com muitos critérios de nome comprido, divida em dois vídeos. |
+| `é um valor em inglês e outro em português` | "1,234" pode ser mil duzentos e trinta e quatro ou um vírgula 234. Diga como o app escreve, em `context`: `{ locale: "en-US" }` ou `{ locale: "pt-BR" }`. |
 | `N letras, cabem M` | Encurte a frase ou divida em dois passos. |
 | `X já rodou antes e mandou dados ao servidor` | Os dados podem ter ficado mudados desde a geração anterior. Desfaça a mudança em `prepare` ou `cleanup` de X. |
 | `enquanto X gravava, Y mandou dados ao servidor` | Se isso muda o que X mostra, marque `alone: true` em Y. Se não muda, ignore essa linha. |

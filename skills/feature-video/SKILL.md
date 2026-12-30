@@ -135,7 +135,7 @@ Como escrever as frases:
 
 - Escreva como quem apresenta: "No menu Cadastros, eu abro Tabelas de preços." Uma a três ações por frase, até 150 letras.
 - Diga o nome do que é clicado, como está escrito na tela. O clique acontece quando a voz diz esse nome.
-- Escreva números em algarismos, como a tela mostra: "R$ 1.250,90", "-5%", "parcela 3/12", "20/05/2026". A voz lê por extenso.
+- Escreva números em algarismos, como a tela mostra: "R$ 1.250,90", "-5%", "parcela 3/12", "20/05/2026". A voz lê por extenso. App em inglês pede `context: { locale: "en-US" }` no roteiro, para a voz ler "1,234" e "05/06/2026" como o app escreve.
 - Frase que afirma um resultado ("aparece", "mostra", "bloqueia") precisa de `show` com `has`, ou de `gone` quando algo some.
 - Não repita a mesma frase no critério. Na segunda vez, diga "Volto ao menu Cadastros e abro...".
 - Para um estado que passa logo, como "Enviando..." ou "Carregando...", use `brief: true` no passo que clica. O vídeo para nesse instante enquanto a voz fala.

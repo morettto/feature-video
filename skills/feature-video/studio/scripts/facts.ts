@@ -14,8 +14,8 @@ export const sameWord = (said: string, name: string): boolean =>
 
 const NUMBER = /(?<![\p{L}\d])\d+(?:[.,:/-]\d+)*(?![\p{L}\d]*\d)/gu;
 
-/** O que vem antes de um valor negativo: "-50", "-R$ 50,00", "R$ -50,00". */
-const MINUS = /(?<![\p{L}\d)])[-−–](?:R\$\s?)?$|R\$\s?[-−–]\s?$/u;
+/** O que vem antes de um valor negativo: "-50", "-R$ 50,00", "R$ -50,00", "-$50.00". */
+const MINUS = /(?<![\p{L}\d)])[-−–](?:(?:(?:R|US?)?\$|€|£)\s?)?$|[$€£]\s?[-−–]\s?$/u;
 
 /** "1.250,90", "1250,9" e "R$ 1.250,90" viram o mesmo valor; data, hora, CPF e versão viram só os algarismos. */
 export function numberKey(raw: string): string {
@@ -53,7 +53,7 @@ export function factsIn(say: string): Facts {
     const after = plain(quoted.slice(m.index + m[0].length));
     if (/^\s*[ºª°]/.test(quoted.slice(m.index + m[0].length))) continue; // ordinal: "1º passo"
     const n = Number(numberKey(m[0]));
-    if (n >= 1 && n <= 20 && /^\p{L}+s\b/u.test(after) && !UNIT.test(after) && !/R\$\s*$/.test(before)) facts.counts.push(n);
+    if (n >= 1 && n <= 20 && /^\p{L}+s\b/u.test(after) && !UNIT.test(after) && !/[$€£]\s*$/.test(before)) facts.counts.push(n);
     else facts.numbers.push((MINUS.test(before) ? "-" : "") + m[0]);
   }
   for (const m of plain(quoted).matchAll(/\b(dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\b(?=\s+\p{L}{3,}s\b)/gu)) facts.counts.push(COUNT_WORDS[m[1]]);
@@ -69,7 +69,7 @@ export function missing(facts: Facts, screen: string, known: { counts: number[];
   for (const m of screen.matchAll(NUMBER)) {
     const [before, after] = [screen.slice(Math.max(0, m.index - 8), m.index), screen[m.index + m[0].length]];
     numbers.add(numberKey(m[0]));
-    if (MINUS.test(before) || (after === ")" && /\((?:R\$\s?)?$/.test(before))) numbers.add(numberKey(`-${m[0]}`)); // "(50,00)" é negativo na contabilidade
+    if (MINUS.test(before) || (after === ")" && /\((?:(?:(?:R|US?)?\$|€|£)\s?)?$/.test(before))) numbers.add(numberKey(`-${m[0]}`)); // "(50,00)" é negativo na contabilidade
   }
   const ignore = known.ignore.map(plain);
   const skip = (s: string) => ignore.some((i) => i === plain(s) || i.split(" ").includes(plain(s)));

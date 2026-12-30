@@ -24,13 +24,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "skills" / "feature-video" / "studio" / "scripts"))
 sys.stdout.reconfigure(encoding="utf-8")
 import voice_clone as voice  # noqa: E402
-from speech_text import errors, fold, spoken  # noqa: E402
+from speech_text import canonical, errors, fold, spoken  # noqa: E402
 
 HZ, FPS, W, H = 16000, 30, 160, 90
 studio = Path(sys.argv[1]).resolve()
 manifest = json.loads((studio / "tmp" / "manifest.json").read_text(encoding="utf-8"))
 script = json.loads((studio / "tmp" / "falas.json").read_text(encoding="utf-8"))
-text = {x["id"]: x["text"] for x in script["lines"]}
+text = {x["id"]: canonical(x["text"], script.get("locale") or "pt-BR") for x in script["lines"]}
 mp4 = studio / manifest["out"] / f"{Path(manifest['out']).name}.mp4"
 ffmpeg = next((studio / ".venv").rglob("ffmpeg-*"))
 problems: list[str] = []

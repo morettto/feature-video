@@ -24,11 +24,20 @@ _UNIDADES = {
     "m²": ("metro quadrado", "metros quadrados"), "km²": ("quilômetro quadrado", "quilômetros quadrados"), "m³": ("metro cúbico", "metros cúbicos"),
     "kg": ("quilo", "quilos"), "g": ("grama", "gramas"), "mg": ("miligrama", "miligramas"), "t": ("tonelada", "toneladas"),
     "l": ("litro", "litros"), "ml": ("mililitro", "mililitros"), "kwh": ("quilowatt-hora", "quilowatts-hora"), "px": ("pixel", "pixels"), "un": ("unidade", "unidades"),
-    "h": ("hora", "horas"), "hs": ("hora", "horas"), "hrs": ("hora", "horas"), "min": ("minuto", "minutos"), "s": ("segundo", "segundos"), "ms": ("milissegundo", "milissegundos"),
+    "h": ("hora", "horas"), "hs": ("hora", "horas"), "hrs": ("hora", "horas"), "min": ("minuto", "minutos"), "s": ("segundo", "segundos"), "sec": ("segundo", "segundos"), "ms": ("milissegundo", "milissegundos"),
     "kb": ("kilobyte", "kilobytes"), "mb": ("megabyte", "megabytes"), "gb": ("gigabyte", "gigabytes"), "tb": ("terabyte", "terabytes"),
 }
-_MOEDA = {"R$": ("real", "reais"), "US$": ("dólar", "dólares"), "€": ("euro", "euros")}
-_POR = "h hora dia semana mês mes ano min minuto s segundo kg km l litro m² m³ un unidade pessoa".split()
+_MOEDA = {"R$": ("real", "reais"), "US$": ("dólar", "dólares"), "U$": ("dólar", "dólares"), "$": ("dólar", "dólares"), "€": ("euro", "euros"), "£": ("libra", "libras")}
+_COIN = "|".join(re.escape(c) for c in _MOEDA)
+_POR = "h hora dia semana mês mes ano min minuto s segundo kg km l litro m² m³ un unidade pessoa hour day week month mo year yr user".split()
+# "dez." é dezembro, e não o número dez; "Dec 30, 2026" e "30/dez/2026" são a mesma data
+_MES_3 = {"jan": 1, "fev": 2, "feb": 2, "mar": 3, "abr": 4, "apr": 4, "mai": 5, "may": 5, "jun": 6, "jul": 7, "ago": 8, "aug": 8, "set": 9, "sep": 9, "out": 10, "oct": 10, "nov": 11, "dez": 12, "dec": 12}
+_MONTH = r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+_MES_ABREV = rf"{_MONTH}|fev|abr|mai|ago|set|out|dez"
+_SEMANA = {**dict.fromkeys(("seg", "mon"), "segunda-feira"), **dict.fromkeys(("ter", "tue"), "terça-feira"), **dict.fromkeys(("qua", "wed"), "quarta-feira"), **dict.fromkeys(("qui", "thu"), "quinta-feira"),
+           **dict.fromkeys(("sex", "fri"), "sexta-feira"), **dict.fromkeys(("sáb", "sab", "sat"), "sábado"), **dict.fromkeys(("dom", "sun"), "domingo")}
+_CODIGO = {"USD": "US$", "BRL": "R$", "EUR": "€", "GBP": "£"}
+_GRANDE = {"mi": "milh", "mm": "milh", "m": "milh", "million": "milh", "bi": "bilh", "b": "bilh", "billion": "bilh", "tri": "trilh", "t": "trilh", "trillion": "trilh"}
 # "parcela 3/12" é "três de doze", e "em 03/12" é uma data; "em 12/2026" é "dezembro", e "contrato 12/2026" é "doze barra"
 _PARTE = r"parcelas?|prestaç(?:ão|ões)|páginas?|etapas?|passos?|fases?|it(?:em|ens)|folhas?|volumes?|tentativas?|partes?|lotes?|slides?"
 _QUANDO = r"período|mês|competência|referência|validade|vencimento|em|de|desde|até|a|e|entre"
@@ -98,10 +107,73 @@ def roman(t: str) -> str:
     return re.sub(r"(?<=[^\W\d_] )[IVX]{2,}\b", value, t)
 
 
-def spoken(t: str, pronounce: dict[str, str] | None = None) -> str:
+def canonical(t: str, locale: str = "pt-BR") -> str:
+    """O mesmo valor, escrito do jeito que o resto daqui conhece: "$1,250.90" vira "$1.250,90", "R$ 1,2 mi" vira "R$ 1,2
+    milhão", "Dec 30, 2026" vira "30/12/2026" e "3:45 PM" vira "15:45". O que só pode ser de um formato é convertido sempre.
+    "1,234" e "05/06/2026" servem para os dois, e aí vale o idioma do app (`context.locale` do roteiro)."""
+    english, month_first = locale.lower().startswith("en"), locale.lower() in ("en", "en-us")
+    start, end = r"(?<![\d.,])(?<!\d-)", r"(?!\d|[.,]\d)"
+    swap = lambda m: m[0].translate({44: ".", 46: ","})
+
+    t = re.sub(rf"\b({'|'.join(_CODIGO)})\s?(?=-?\d)", lambda m: _CODIGO[m[1]] + " ", t)  # "USD 1,250.90" e "1.250,90 USD"
+    t = re.sub(rf"(?<![\w$€£.,-])(?<![$€£]\s)(\d[\d.,]*)\s?({'|'.join(_CODIGO)})\b", lambda m: f"{_CODIGO[m[2]]} {m[1]}", t)
+    t = re.sub(rf"{start}\d{{1,3}}(?:,\d{{3}})+\.\d+{end}|{start}\d{{1,3}}(?:,\d{{3}}){{2,}}{end}", swap, t)
+    if english:
+        t = re.sub(rf"{start}\d{{1,3}}[.,]\d{{3}}{end}", swap, t)
+    else:  # em dinheiro que não é real, três casas depois da vírgula são milhares: "$12,500"
+        t = re.sub(rf"((?<!R)\$|[€£])(\s?\d{{1,3}},\d{{3}}){end}", lambda m: m[1] + m[2].replace(",", "."), t)
+    t = re.sub(rf"((?:{_COIN})\s?-?\d+)\.(\d{{1,2}}){end}", r"\1,\2", t)  # "$99.90" e "R$ 99.90"
+    t = re.sub(rf"{start}(\d+)\.(\d{{1,2}})(?=\s?%|[kKMB]\b|\s(?:mil|mi|bi|tri|milh\w+|bilh\w+|trilh\w+|thousand|million|billion|trillion)\b)", r"\1,\2", t)
+
+    def big(m: re.Match) -> str:
+        coin, n, cents, mark = m[1] or "", m[2], m[3] or "", m[4]
+        glued = not m[0][-len(mark) - 1].isspace()
+        if mark in ("k", "K", "thousand"):
+            if mark != "thousand" and (not glued or (not coin and not cents and n in ("4" if mark == "k" else "248"))):  # "vídeo em 4K"
+                return m[0]
+            return f"{coin}{n}{cents} mil" if cents else f"{coin}{n}.000"
+        if mark in ("mi", "bi", "tri"):
+            if english or (mark == "tri" and not (coin or cents)):
+                return m[0]
+        elif len(mark) <= 2 and not (coin or (cents and glued and mark != "T")):  # "tamanho M", "10M" e "5 T" não são milhões
+            return m[0]
+        return f"{coin}{n}{cents} {_GRANDE[mark.lower()]}{'ão' if int(n) < 2 else 'ões'}"
+
+    t = re.sub(rf"((?:{_COIN})\s?)?{start}(\d{{1,3}})(,\d{{1,2}})?\s?(k|K|mi|bi|tri|MM|M|B|T|thousand|million|billion|trillion)\b(?!-\w)", big, t)
+
+    def month_day(m: re.Match) -> str:
+        before, a, b, y = m[1] or "", int(m[2]), int(m[3]), m[4]
+        sure = 1 <= a <= 12 < b <= 31 and y and len(y) == 4
+        if not sure and not (month_first and (y or re.search(r"\b(?:dia|vence|em|desde|até|para) $", before, re.I)) and 1 <= a <= 12 and 1 <= b <= 31):
+            return m[0]
+        return f"{before}{b:02d}/{a:02d}" + (f"/{y}" if y else "")
+
+    t = re.sub(r"(?<![\w/.,-])(\d\d)([.-])(\d\d)\2((?:19|20)\d\d)(?![\w/-]|[.,]\d)", r"\1/\3/\4", t)  # 30.12.2026
+    t = re.sub(r"(\b[^\W\d]+ )?(?<![\w/.-])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![\d/-]|[.,]\d)", month_day, t)
+
+    # o mês escrito: "30 de dez. de 2026", "dez/26", "Dec 30, 2026", "30 Dec 2026". O ponto da abreviação sai; o da frase fica
+    dot, year = r"(?:\.(?=,|\s+(?-i:[a-zà-ÿ\d(])))?", r"((?:19|20)\d\d)"
+    century = lambda y: y if len(y) == 4 else f"20{y}"
+    day = lambda d, mo, y: f"{int(d):02d}/{_MES_3[mo[:3].lower()]:02d}" + (f"/{century(y)}" if y else "")
+    t = re.sub(rf"(?<![\w/.-])(?-i:(?=[JFMASOND]))({_MONTH})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+{year})?\b(?![/:]|[.,]\d)", lambda m: day(m[2], m[1], m[3]), t, flags=re.I)
+    t = re.sub(rf"(?<![\w/.-])(\d{{1,2}})º?(?:\s+de\s+|\s*[/-]\s*|\s+)({_MES_ABREV})\b{dot}(?:(?:\s+de\s+|[/-]|,?\s+){year}\b|(?:[/-]|(?<=\.)\sde\s)(\d\d)\b)?(?!\s(?:of|be|not|have|aside|up|to|by)\b)", lambda m: day(m[1], m[2], m[3] or m[4]) if 1 <= int(m[1]) <= 31 else m[0], t, flags=re.I)
+    t = re.sub(rf"(?<![\w/.-])({_MES_ABREV})\b(?:\.?(?:\s+de\s+|/|-|\s+){year}|(?:/|\.\sde\s)(\d\d))\b(?!/)", lambda m: f"{_MES[_MES_3[m[1][:3].lower()]]} de {century(m[2] or m[3])}", t, flags=re.I)
+    t = re.sub(rf"\b({_MES_ABREV})\.(?=\s(?:a|e|até)\s)", lambda m: _MES[_MES_3[m[1][:3].lower()]], t, flags=re.I)  # "de jan. a dez. de 2026"
+    t = re.sub(rf"(?<![\d/.,-])1(?= de (?:{'|'.join(_MES[1:])})\b)", "1º", t, flags=re.I)
+    t = re.sub(r"\b(seg|ter|qua|qui|sex|s[áa]b|dom)\.(?=,?\s*\d)|\b(mon|tue|wed|thu|fri|sat|sun)(?:(?:s|nes|rs|ur)?day)?(?=,?\s+\d\d/\d\d)", lambda m: _SEMANA[(m[1] or m[2]).lower()], t, flags=re.I)
+
+    def clock24(m: re.Match) -> str:
+        h = int(m[1]) % 12 + (12 if m[3] in "pP" else 0)
+        return f"{h}:{m[2]}" if m[2] else f"{h}h"
+
+    return re.sub(r"(?<![\d:])(1[0-2]|0?[1-9])(?::([0-5]\d)(?::[0-5]\d)?)?\s?([ap])(?:\.m\.|m\b)", clock24, t, flags=re.I)
+
+
+def spoken(t: str, pronounce: dict[str, str] | None = None, locale: str = "pt-BR") -> str:
     """Texto como deve ser FALADO: nomes do jeito que se diz e todo número por extenso."""
     for name, how in (pronounce or {}).items():
         t = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", how, t)
+    t = canonical(t, locale)
     # e-mail, endereço e nome de arquivo, como se dita: "ana@exemplo.com" é "ana arroba exemplo ponto com"
     sign = {"@": " arroba ", ".": " ponto ", "/": " barra ", "-": " traço ", ":": " porta "}
     dictate = lambda m: re.sub(r"[@./:-]", lambda c: sign[c[0]], re.sub(r"^https?://(?:www\.)?|/$", "", m[0]))
@@ -109,15 +181,15 @@ def spoken(t: str, pronounce: dict[str, str] | None = None) -> str:
     t = re.sub(r"\bponto br\b", "ponto bê erre", t)
     integer = lambda x: int(x.replace(".", ""))
     num = r"\d{1,3}(?:\.\d{3})+(?!\d)|\d+"
-    coin = r"R\$|US\$|€"
+    coin = _COIN
     start, end = r"(?<![\d/.,-])", r"(?![\d/-]|[.,]\d)"  # o número inteiro, e não um pedaço de CNPJ ou de processo
 
     def money(m: re.Match) -> str:
-        (one, many), n, cents, scale = _MOEDA[m[1]], integer(m[2]), int((m[3] or "0").ljust(2, "0")), m[4]
-        if scale:
+        (one, many), n, cents, scale, fem = _MOEDA[m[1]], integer(m[2]), int((m[3] or "0").ljust(2, "0")), m[4], m[1] == "£"
+        if scale or len(m[3] or "") > 2:  # "R$ 1,2 milhão" e o litro a "R$ 5,789"
             frac = f" vírgula {plain(m[3])}" if m[3] else ""
-            return f"{num_pt(n)}{frac} {scale} " + (many if scale == "mil" else f"de {many}")
-        out = [f"{num_pt(n)} {'de ' if n and n % 10**6 == 0 else ''}{one if n == 1 else many}"] if n or not cents else []
+            return f"{num_pt(n, fem and not scale)}{frac} " + (f"{scale} " if scale else "") + (many if scale in (None, "mil") else f"de {many}")
+        out = [f"{num_pt(n, fem)} {'de ' if n and n % 10**6 == 0 else ''}{one if n == 1 else many}"] if n or not cents else []
         return " e ".join(out + ([f"{num_pt(cents)} centavo" + ("" if cents == 1 else "s")] if cents else []))
 
     def plain(x: str) -> str:  # zero à esquerda ou comprido demais = código
@@ -170,19 +242,23 @@ def spoken(t: str, pronounce: dict[str, str] | None = None) -> str:
 
     t = roman(t)
     t = re.sub(r"(?<=\d)\s?(k?m)([23])\b", lambda m: f" {m[1]}{'²³'[int(m[2]) - 2]}", t)
+    t = re.sub(r"\b(UTC|GMT)\s?([-−–+])\s?(?=\d)", lambda m: f"{m[1]} {'mais' if m[2] == '+' else 'menos'} ", t)
     t = re.sub(r"(?<!\d[A-Za-zÀ-ÿ])(?<=[A-Za-zÀ-ÿ])-?(?=\d)|#(?=\w)", " ", t)  # "CA-01", "v2.3", "#4521"
     # telefone: o DDD é um número ("onze"), e o resto vai algarismo por algarismo
     t = re.sub(r"(?:\+(\d\d)\s?)?(?:\((\d\d)\)\s?|\b(\d\d)\s(?=\d{4,5}-))(\d{4,5}-?\d{4})\b", lambda m: ", ".join([*(["mais " + plain(m[1])] if m[1] else []), plain(m[2] or m[3]), digits_pt(m[4])]), t)
     t = re.sub(r"\b0[389]00[ -]?\d{3}[ -]?\d{3,4}\b", lambda m: digits_pt(m[0]), t)
+    t = re.sub(rf"((?:{coin})\s?\d[\d.,]*)(\s?)[-–]\2(?=(?:{coin})\s?\d)", r"\1 a ", t)  # filtro "R$ 100 - R$ 200"
+    t = re.sub(rf"({coin})(\s?\d[\d.,]*)[-–](?=\d[\d.,]*(?![\d%]|\s?%))", r"\1\2 a \1 ", t)  # "R$ 100-200"
     t = re.sub(rf"({coin})\s*[-−–]\s*(?=\d)", r"-\1 ", t)
     t = re.sub(rf"(?<![\w)])[-−–](?=(?:(?:{coin})\s?)?\d)", "menos ", t)
     t = re.sub(rf"(?<![\w)])\+(?=(?:(?:{coin})\s?)?\d)", "mais ", t)
-    for mark, how in (("≥|>=", "maior ou igual a"), ("≤|<=", "menor ou igual a"), ("<", "menor que")):
+    for mark, how in (("≥|>=", "maior ou igual a"), ("≤|<=", "menor ou igual a"), ("±", "mais ou menos"), ("<", "menor que")):
         t = re.sub(rf"\s*(?:{mark})\s*(?=(?:{coin})?\s?\d)", f" {how} ", t)
-    each = {"h": "hora", "min": "minuto", "s": "segundo", "kg": "quilo", "km": "quilômetro", "l": "litro", "un": "unidade", "mes": "mês", "m²": "metro quadrado", "m³": "metro cúbico"}
+    each = {"h": "hora", "min": "minuto", "s": "segundo", "kg": "quilo", "km": "quilômetro", "l": "litro", "un": "unidade", "mes": "mês", "m²": "metro quadrado", "m³": "metro cúbico",
+            "hour": "hora", "day": "dia", "week": "semana", "month": "mês", "mo": "mês", "year": "ano", "yr": "ano", "user": "usuário"}
     t = re.sub(rf"(\d(?:[\d.,]*\d)?\s?(?:[^\W\d_]{{1,12}}[²³]?)?)/({'|'.join(_POR)})\b(?!/)", lambda m: f"{m[1]} por {each.get(m[2], m[2])}", t)
 
-    t = re.sub(rf"({coin})\s*({num})(?:,(\d{{1,2}}))?(?:\s+(mil|milhão|milhões|bilhão|bilhões)\b)?", money, t)
+    t = re.sub(rf"({coin})\s*({num})(?:,(\d+))?(?:\s+(mil|milhão|milhões|bilhão|bilhões|trilhão|trilhões)\b)?", money, t)
     t = re.sub(r"(?<=\d),00(?!\d)", "", t)  # valor sem a moeda: "1.250,00" é "mil duzentos e cinquenta", como se fala
 
     t = re.sub(rf"{start}(\d{{4}})-(\d{{2}})-(\d{{2}}){end}", r"\3/\2/\1", t)
@@ -194,17 +270,19 @@ def spoken(t: str, pronounce: dict[str, str] | None = None) -> str:
     t = re.sub(rf"\b((?:{_PARTE})\s+)(\d{{1,3}})/(\d{{1,3}}){end}", lambda m: f"{m[1]}{int(m[2])} de {int(m[3])}", t, flags=re.I)
     t = re.sub(rf"\b((?:{_QUANDO})\s+)(0[1-9]|1[0-2])/((?:19|20)\d\d){end}", lambda m: f"{m[1]}{_MES[int(m[2])]} de {m[3]}", t, flags=re.I)
     t = re.sub(rf"{start}(\d{{1,3}}(?:\.\d{{3}})+|\d{{1,6}})/((?:19|20)\d\d){end}", r"\1 barra \2", t)
+    t = re.sub(rf"{start}((?:19|20)\d\d)/(\d\d){end}", r"\1 barra \2", t)  # safra 2025/26
     t = re.sub(rf"{start}(\d{{1,2}})/(\d{{2}}){end}", date, t)
     t = re.sub(rf"{start}([1-9]\d{{0,2}})/([1-9]\d{{0,2}}){end}", lambda m: f"{m[1]} {'de' if int(m[1]) <= int(m[2]) else 'por'} {m[2]}", t)
 
     t = re.sub(r"(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])", duration, t)
     t = re.sub(r"(?<=[\dh])\s?[-–]\s?(?=\d{1,2}(?::[0-5]\d|h)(?!\d))", " às ", t)  # 08:00-18:00
-    t = re.sub(r"\b([01]?\d|2[0-3])(?::|h)([0-5]\d)(?!\d)(?:h\b|min\b)?", clock, t)
+    t = re.sub(r"\b([01]?\d|2[0-3])(?::|h)([0-5]\d)(?!\d)(?:\s?h\b|min\b)?", clock, t)
     t = re.sub(r"(?<![\d,.])(\d{1,3})()h\b", clock, t)
     t = re.sub(r"(?<=\d)(?::|\s?[x×]\s?)(?=\d)", " por ", t)  # 16:9, 1920x1080
 
     # "1-20 de 340" e "10-20 itens" são faixas; o resto com separador é código: CPF, CNPJ, CEP, telefone, processo
-    t = re.sub(rf"{start}([1-9]\d{{0,3}})\s?[-–]\s?([1-9]\d{{0,3}})(?=\s+(?:de\s+\d|[a-zà-ÿ]{{3,}}s\b)|\s?%)", lambda m: f"{m[1]} a {m[2]}" if int(m[1]) < int(m[2]) else m[0], t)
+    t = re.sub(rf"{start}((?:19|20)\d\d)\s?[-–]\s?(?=(?:19|20)\d\d{end})", r"\1 a ", t)  # 2025-2026
+    t = re.sub(rf"{start}(0|[1-9]\d{{0,3}})\s?[-–]\s?([1-9]\d{{0,3}})(?=\s+(?:(?:de|of)\s+\d|[a-zà-ÿ]{{3,}}s\b)|\s?[%°])", lambda m: f"{m[1]} a {m[2]}" if int(m[1]) < int(m[2]) else m[0], t)
     t = re.sub(r"\d+(?:[.\-/]\d+)*(?:-|/)\d+(?:[.\-/]\d+)*", lambda m: digits_pt(m[0]), t)
     t = re.sub(r"\bn[º°]\s*(?=\d)", "número ", t, flags=re.I)
     t = re.sub(r"\b(\d+)(,\d+)?\s?[º°]\s?([CF])\b", lambda m: f"{m[1]}{m[2] or ''} grau{'' if m[1] == '1' and not m[2] else 's'}{' Fahrenheit' if m[3] == 'F' else ''}", t)
@@ -313,6 +391,7 @@ def errors(text: str, heard: str, pronounce: dict[str, str] | None = None) -> in
     dele não conta. Até 1 é ruído do reconhecedor; acima disso vale falar de novo."""
     for mail in re.findall(r"[\w.+-]+@[\w.-]+\w", text):  # "ana arroba exemplo ponto com" volta do reconhecedor como "ana.exemplo.com"
         heard = re.sub(r"[^\w\s]+".join(re.split(r"\W+", mail)), mail, heard, flags=re.I)
+    text, heard = canonical(text), canonical(heard)
     if not re.search(r"R\$|\brea(?:l|is)\b", text):  # "o Valor com 320,50" volta do reconhecedor como "o valor com R$ 320,50"
         heard = heard.replace("R$", "")
     text, heard = roman(text), roman(heard)
@@ -425,8 +504,44 @@ def demo() -> None:
         "R$ 1.200.000,00 e 3.500.000 linhas": "um milhão e duzentos mil reais e três milhões e quinhentas mil linhas",
         "de 01/05/2026 - 31/05/2026": "de primeiro de maio de dois mil e vinte e seis a trinta e um de maio de dois mil e vinte e seis",
         "nota 4,5/5 pela Lei 13.709/2018": "nota quatro vírgula cinco de cinco pela Lei treze mil setecentos e nove barra dois mil e dezoito",
+        # valor abreviado, como nos painéis
+        "R$ 1,2 mi e R$ 3 bi": "um vírgula dois milhão de reais e três bilhões de reais",
+        "R$ 12,5k, 10k acessos e 2,3M": "doze vírgula cinco mil reais, dez mil acessos e dois vírgula três milhões",
+        "R$ 5,789 o litro, ou R$ 99.90": "cinco vírgula setecentos e oitenta e nove reais o litro, ou noventa e nove reais e noventa centavos",
+        "vídeo em 4K, tamanho M, 10M e o card MAR-123": "vídeo em quatro K, tamanho M, dez M e o card MAR cento e vinte e três",
+        "£ 1.200,00 e U$ 5": "mil e duzentas libras e cinco dólares",
+        # o mês escrito: "dez." não é o número dez
+        "qua., 30 de dez. de 2026, 15:45": "quarta-feira, trinta de dezembro de dois mil e vinte e seis, quinze horas e quarenta e cinco minutos",
+        "dez/26, 01/fev e 5 mai 2026": "dezembro de dois mil e vinte e seis, primeiro de fevereiro e cinco de maio de dois mil e vinte e seis",
+        "de jan. a dez. de 2026": "de janeiro a dezembro de dois mil e vinte e seis",
+        "Vence em 1 de maio. O mar 5 fica.": "Vence em primeiro de maio. O mar cinco fica.",
+        # formato americano sem dúvida: vale em qualquer app
+        "$1,250.90 e -$50.00": "mil duzentos e cinquenta dólares e noventa centavos e menos cinquenta dólares",
+        "$12,500, $1.2M e $20/month": "doze mil e quinhentos dólares, um vírgula dois milhão de dólares e vinte dólares por mês",
+        "2.5% de 1,234,567": "dois vírgula cinco por cento de um milhão duzentos e trinta e quatro mil quinhentos e sessenta e sete",
+        "Wed, Dec 30, 2026, 3:45 PM": "quarta-feira, trinta de dezembro de dois mil e vinte e seis, quinze horas e quarenta e cinco minutos",
+        "12/30/2026 às 12:05 AM": "trinta de dezembro de dois mil e vinte e seis às zero horas e cinco minutos",
+        "12,500 kg em 05/06/2026": "doze vírgula quinhentos quilos em cinco de junho de dois mil e vinte e seis",
+        "USD 1,250.90, BRL 80,00 e 1.250,90 EUR": "mil duzentos e cinquenta dólares e noventa centavos, oitenta reais e mil duzentos e cinquenta euros e noventa centavos",
+        "4 out of 5, only 5 may be selected": "quatro out of cinco, only cinco may be selected",
+        # faixas, fusos e outros jeitos de escrever a data
+        "R$ 100-200, R$ 5,00 - R$ 9,00 e R$ 100,00 - 5%": "cem reais a duzentos reais, cinco reais a nove reais e cem reais - cinco por cento",
+        "0-17 anos, 2025-2026 e 2-8 °C": "zero a dezessete anos, dois mil e vinte e cinco a dois mil e vinte e seis e dois a oito graus",
+        "GMT-3, UTC+1 e (UTC-03:00)": "GMT menos três, UTC mais um e (UTC menos três horas)",
+        "30.12.2026 e 30-12-2026": "trinta de dezembro de dois mil e vinte e seis e trinta de dezembro de dois mil e vinte e seis",
+        "a safra 2025/26": "a safra dois mil e vinte e cinco barra vinte e seis",
     }.items():
         assert spoken(raw) == want, (raw, spoken(raw))
+        assert canonical(canonical(raw)) == canonical(raw), raw
+    # os mesmos algarismos em um app em inglês: o ponto e a vírgula trocam de papel, e o mês vem antes do dia
+    for raw, want in {
+        "12,500 kg em 05/06/2026": "doze mil e quinhentos quilos em seis de maio de dois mil e vinte e seis",
+        "1,234 invoices em 12/30/26": "mil duzentos e trinta e quatro invoices em trinta de dezembro de dois mil e vinte e seis",
+        "vence em 5/6, a parcela 3/12 e a nota 4/5": "vence em seis de maio, a parcela três de doze e a nota quatro de cinco",
+        "May 5, 2026": "cinco de maio de dois mil e vinte e seis",
+    }.items():
+        assert spoken(raw, None, "en-US") == want, (raw, spoken(raw, None, "en-US"))
+    assert spoken("1,234 em 05/06/2026", None, "en-GB") == "mil duzentos e trinta e quatro em cinco de junho de dois mil e vinte e seis"
     assert spoken("O Orbit abre", {"Orbit": "Órbit"}) == "O Órbit abre"
 
     for text, want in {
@@ -447,6 +562,11 @@ def demo() -> None:
     assert errors("Preencho o Valor com 1.250,00.", "Preencho o valor com R$ 1.250.") == 0
     assert errors("Preencho o Valor com 320,50.", "Preencho o valor com R$ 320,50.") == 0
     assert errors("O item custa 100 reais.", "O item custa R$ 100.") == 0
+    assert errors("O total é $1,250.90.", "O total é 1.250 dólares e 90 centavos.") == 0
+    assert errors("O total é $1,250.90.", "O total é US$ 1.250,90.") == 0
+    assert errors("A receita é de R$ 1,2 mi.", "A receita é de 1,2 milhão de reais.") == 0
+    assert errors("A receita é de R$ 1,2 mi.", "A receita é de R$ 1,20.") > 99
+    assert errors("Vence em 30 de dez. de 2026.", "Vence em 30 de dezembro de 2026.") == 0
     assert errors("O item custa R$ 100,00.", "O item custa 100.") > 1  # sem dizer "reais"
     assert errors("O desconto é de 12,5%.", "O desconto é de 12,5 por cento.") == 0
     assert errors("O chamado INC009378 abre.", "O chamado INC 0 0 9 3 7 8 abre.") < 100
@@ -475,6 +595,8 @@ def demo() -> None:
         "{}/{}/2026": (lambda: small(1, 28), lambda: small(1, 12)), "{}:{}": (lambda: small(0, 23), lambda: small(0, 59)), "{}/2026": (big,), "#{}": (lambda: rnd.randint(1, 10**6),),
         "INC{}": (lambda: f"{rnd.randint(0, 10**6):07d}",), "{}-{}": (lambda: small(0, 10**6), lambda: small(0, 99)), "({}) 9{}-{}": (lambda: small(11, 99), lambda: small(1000, 9999), lambda: small(1000, 9999)),
         "v{}.{}": (lambda: rnd.randint(0, 20), lambda: rnd.randint(0, 20)), "{}x": (lambda: rnd.randint(1, 48),), "{} km": (big,), "{}ª": (lambda: rnd.randint(1, 99),), "US$ {}": (big,),
+        "${}.{}": (lambda: f"{rnd.randint(1, 10**7):,}", lambda: small(0, 99)), "R$ {},{} mi": (lambda: rnd.randint(1, 999), lambda: rnd.randint(1, 9)), "{}:{} PM": (lambda: rnd.randint(1, 12), lambda: small(0, 59)),
+        "{} de {}. de 2026": (lambda: rnd.randint(1, 28), lambda: rnd.choice("jan fev mar abr mai jun jul ago set out nov dez".split())),
     }
     for _ in range(40):
         for shape, parts in shapes.items():

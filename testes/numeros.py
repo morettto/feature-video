@@ -49,6 +49,16 @@ PHRASES = [
     "A lista mostra 1-20 de 340 registros.",
     "O Anexo IV pede 80 m² e 22 °C.",
     "Preencho o Valor com 1.250,00 e o Desconto com 320,50.",
+    "A receita passa de R$ 1,2 mi para R$ 3,4 mi no painel.",
+    "O boleto vence em 30 de dez. de 2026, às 15:45.",
+    "O relatório vai de jan/26 a dez/26 e soma 12,5 mil acessos.",
+    "O litro custa R$ 5,789 na tabela de março.",
+    "O total passa para $1,250.90, com 2.5% de desconto.",
+    "O plano de $12,500 vence em Dec 30, 2026.",
+    "O job termina em 12/30/2026, às 3:45 PM.",
+    "O filtro de preço vai de R$ 100-200, no fuso UTC-3.",
+    "A cotação de 30.12.2026 é de USD 1,250.90.",
+    "A lista mostra 1-10 de 234 pedidos do biênio 2025-2026.",
 ]
 VOICES = ["pt-BR-AntonioNeural", "pt-BR-FranciscaNeural"]
 what, folder = sys.argv[1], Path(sys.argv[2]).resolve()

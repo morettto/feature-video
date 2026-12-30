@@ -2,7 +2,7 @@
  * rodar.mjs - testes da skill. Uso: node testes/rodar.mjs [unidade] [portoes] [video] [auditar] [voz] [leve] [numeros]
  *
  *   unidade   contas do vídeo, leitura de números, tipos e serviço de voz que cai, sem navegador (segundos)
- *   portoes   33 roteiros com defeito, que a skill precisa recusar com a mensagem certa; tudo que o vídeo desenha, com os
+ *   portoes   35 roteiros com defeito, que a skill precisa recusar com a mensagem certa; tudo que o vídeo desenha, com os
  *             maiores textos aceitos; abas, arquivos, PDF, campos com calendário e critérios que atrapalham um ao outro
  *             (~2 min)
  *   video     gera os vídeos dos dois aplicativos de teste, do começo ao fim (~3 min)
