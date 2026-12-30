@@ -202,7 +202,7 @@ export class Screen {
       const a: Action = { kind: "press", label, box: null, point: null, pointer: "default", ready: now, at: now, down: now, end: now };
       this.actions.push(a);
       this.seen.push(key, label); // o vídeo escreve a tecla
-      await Promise.race([this.current.keyboard.press(key), this.dialogOpens()]);
+      await this.gesture((page) => page.keyboard.press(key));
       await this.settle(a);
     });
   }
@@ -691,7 +691,7 @@ export class Screen {
     this.dialog = null;
     await this.act(async () => {
       this.actions.push(a);
-      await (ok ? d.open.accept(text) : d.open.dismiss());
+      await whileOpen(this.current, () => (ok ? d.open.accept(text) : d.open.dismiss()));
       d.release();
       a.down = this.cast.now();
       await this.settle(a);
@@ -778,9 +778,15 @@ export class Screen {
   private async press1(a: Action): Promise<void> {
     const { x, y } = a.point!;
     a.down = this.cast.now();
-    const press = this.current.mouse.click(x, y);
-    press.catch(() => undefined);
-    await Promise.race([press, this.dialogOpens()]);
+    await this.gesture((page) => page.mouse.click(x, y));
+  }
+
+  /** Faz o gesto e espera a resposta, que não chega quando ele abre uma janela do navegador ou fecha a própria aba. */
+  private async gesture(make: (page: Page) => Promise<void>): Promise<void> {
+    const page = this.current;
+    const made = whileOpen(page, () => make(page));
+    made.catch(() => undefined);
+    await Promise.race([made, this.dialogOpens()]);
   }
 
   /** Rola devagar até o elemento, um quadro por passo: no vídeo sai liso, sem depender da velocidade do PC. */
