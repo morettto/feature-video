@@ -17,7 +17,7 @@ Reescrita a partir de um vídeo real de 12 minutos que saiu com defeito. A fala 
 
 Com 24 threads e voz pronta, o pico de memória caiu de 5,3 para 2,3 GB, e o MP4, de 21,6 para 12 MB.
 
-A mesma comparação em máquinas virtuais do GitHub:
+A mesma comparação em máquinas virtuais do GitHub, as de 2 threads com o processador e a memória limitados pelo sistema:
 
 | Computador | Voz | 4.0.0 | 5.0.0 |
 |---|---|---|---|
@@ -25,6 +25,10 @@ A mesma comparação em máquinas virtuais do GitHub:
 | Linux, 4 threads, 16 GB | pronta | 2:26 | 1:39 |
 | Windows, 4 threads, 16 GB | clonada, sem placa de vídeo | 3:46 | 2:31 |
 | Linux, 4 threads, 16 GB | clonada, sem placa de vídeo | 6:33 | 4:10 |
+| Windows, 2 threads, 3 GB livres | pronta | 3:28 | 2:51 |
+| Linux, 2 threads, 4 GB | pronta | 2:21 | 1:51 |
+| Windows, 2 threads, 3 GB livres | clonada, sem placa de vídeo | 12:20 | 7:57 |
+| Linux, 2 threads, 4 GB | clonada, sem placa de vídeo | 5:53 | 3:35 |
 
 **Computador fraco também serve.** Com 1 ou 2 threads e de 2 a 4 GB de memória, o vídeo de 5 critérios leva de 2 a 6 minutos com voz pronta e de 4 a 12 com voz clonada. O pior caso medido foi um vídeo de 14 critérios com voz clonada, num processador com a força de um núcleo: 19:19. A tabela completa está no [README](README.md#tempo-e-uso-do-computador).
 
