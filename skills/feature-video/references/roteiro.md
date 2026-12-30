@@ -226,6 +226,7 @@ Cada falha de gravação guarda um print em `tmp/raw/<critério>.erro.png`. Olhe
 |---|---|
 | Internet só por proxy | `HTTPS_PROXY=http://proxy:8080` |
 | Certificado próprio da empresa | `NODE_EXTRA_CA_CERTS=C:\certs\empresa.pem` |
+| O app de homologação abre com `ERR_CERT_AUTHORITY_INVALID` | No roteiro, `context: { ignoreHTTPSErrors: true }`. O `run look` lê a mesma opção: antes de ter os critérios, escreva o roteiro só com ela e `criteria: []`. Em `https://localhost` não precisa. |
 | Download do navegador bloqueado | Nada: a skill usa o Edge ou o Chrome instalado. Para escolher, `FV_BROWSER_CHANNEL=msedge`. |
 | Pacotes por um espelho interno | O registro do npm no `.npmrc`, `PIP_INDEX_URL` e `PLAYWRIGHT_DOWNLOAD_HOST` |
 | Modelos de voz por um espelho interno | `HF_ENDPOINT` |
