@@ -108,7 +108,7 @@ const tests = {
     return tsx("voz", { FV_HOME: home, FV_CLI: CLI, FV_PROJECT: path.join(HERE, "app-clinica"), FV_PYTHON: python });
   },
   leve: async () => {
-    const env = { FV_HOME: path.join(os.tmpdir(), "fv-testes", "casa-leve"), FV_VOICE_ENGINE: "pocket", FV_VOICE_DEVICE: "cpu" };
+    const env = { FV_HOME: path.join(os.tmpdir(), "fv-testes", "casa do João"), FV_VOICE_ENGINE: "pocket", FV_VOICE_DEVICE: "cpu" };
     const voice = (...args) => run(process.execPath, [CLI, "voice", ...args, "--project", path.join(HERE, "app-clinica")], { env });
     const sample = path.join(env.FV_HOME, "amostra.mp3");
     fs.mkdirSync(env.FV_HOME, { recursive: true });

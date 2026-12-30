@@ -49,7 +49,7 @@ class PocketOnnx:
         self.mimi_manifest = meta["mimi_state_manifest"]
         self.lsd_steps = lsd_steps
         self.tokenizer = spm.SentencePieceProcessor()
-        self.tokenizer.Load(str(self.bundle_dir / meta["tokenizer_file"]))
+        self.tokenizer.LoadFromSerializedProto((self.bundle_dir / meta["tokenizer_file"]).read_bytes())  # pelo caminho, falha no Windows com acento (C:\Users\João)
         self.bos_before_voice = None
         if meta.get("insert_bos_before_voice") and meta.get("bos_before_voice_file"):
             self.bos_before_voice = np.load(self.bundle_dir / meta["bos_before_voice_file"]).astype(np.float32)

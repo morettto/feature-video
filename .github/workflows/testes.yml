@@ -24,11 +24,14 @@ jobs:
     defaults:
       run:
         shell: bash
+        working-directory: João da Silva/P&D em C# 100% (cópia) # tudo o que já fez um caminho quebrar
     env:
       FV: skills/feature-video/scripts/fv.mjs
       FV_TIMEOUT_MS: 10000 # as máquinas do GitHub são bem mais lentas que um notebook
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: João da Silva/P&D em C# 100% (cópia)
       - uses: actions/setup-node@v7
         with:
           node-version: 20 # a menor versão que a skill aceita
@@ -53,6 +56,6 @@ jobs:
         if: always()
         with:
           name: videos-${{ matrix.sistema }}
-          path: testes/*/.feature-video-studio/out/
+          path: João da Silva/*/testes/*/.feature-video-studio/out/
           include-hidden-files: true
           if-no-files-found: ignore

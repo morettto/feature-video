@@ -54,7 +54,7 @@ function runs<T>(frames: number, at: (f: number) => T): { value: T; frames: numb
 function writeLane(name: string, pieces: Piece[]): Lane {
   const file = path.join(PARTS, `${name}.txt`);
   const quote = (f: string) => f.split(path.sep).join("/").replace(/'/g, "'\\''");
-  fs.writeFileSync(file, `ffconcat version 1.0\n${pieces.map((p) => `file '${quote(p.file)}'\noption framerate ${FPS}\nduration ${(p.frames / FPS).toFixed(6)}`).join("\n")}\n`);
+  fs.writeFileSync(file, `ffconcat version 1.0\n${pieces.map((p) => `file '${quote(path.relative(PARTS, p.file))}'\noption framerate ${FPS}\nduration ${(p.frames / FPS).toFixed(6)}`).join("\n")}\n`);
   return { file, frames: pieces.reduce((n, p) => n + p.frames, 0) };
 }
 

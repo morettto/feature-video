@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { STUDIO } from "./video";
 
 export const FFMPEG = process.env.FV_FFMPEG || "ffmpeg";
 export const AUDIO_HZ = 48000;
@@ -36,11 +37,13 @@ export function emptyDir(dir: string): void {
 const FEW_THREADS = ["-filter_threads", "1", "-filter_complex_threads", "1"];
 
 /**
- * Roda o FFmpeg e devolve quantos quadros de vídeo ele escreveu. `onData` recebe a saída padrão (pipe:1).
+ * Roda o FFmpeg e devolve quantos quadros de vídeo ele escreveu. `onData` recebe a saída padrão (pipe:1). Os caminhos vão
+ * a partir do estúdio: "#" e "%" têm outro sentido para o FFmpeg, e a pasta do projeto pode se chamar "C#" ou "100%".
  */
 export function ffmpeg(args: string[], onData?: (chunk: Buffer) => void): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(FFMPEG, ["-nostdin", "-hide_banner", "-v", "error", "-stats", "-y", ...FEW_THREADS, ...args], {
+    const child = spawn(FFMPEG, ["-nostdin", "-hide_banner", "-v", "error", "-stats", "-y", ...FEW_THREADS, ...args.map((a) => a.replaceAll(STUDIO + path.sep, ""))], {
+      cwd: STUDIO,
       windowsHide: true,
       stdio: ["ignore", onData ? "pipe" : "ignore", "pipe"],
     });
