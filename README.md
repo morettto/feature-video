@@ -89,7 +89,24 @@ Tempo para gerar do zero um vídeo de 3 a 4 minutos, com 5 critérios e 41 frase
 | O mesmo, limitado a 8 threads e sem usar a placa de vídeo | clonada, Pocket TTS | 3:07 |
 | O mesmo, limitado a 4 threads e sem usar a placa de vídeo | clonada, Pocket TTS | 3:38 |
 
-As medidas foram feitas com navegador e outros programas abertos, alguns deles usando a placa de vídeo. A skill usou em média 4 dos 24 núcleos lógicos no primeiro caso. No mesmo computador, um vídeo de 6 minutos com 14 critérios levou 1:21 com voz pronta e 4:27 com voz clonada.
+As medidas foram feitas com navegador e outros programas abertos, alguns deles usando a placa de vídeo. A skill usou em média 4 dos 24 núcleos lógicos no primeiro caso. No mesmo computador, um vídeo de 6 minutos com 14 critérios levou 1:21 com voz pronta e 4:27 com voz clonada, e um de 16 minutos com 24 critérios levou 3:39 com voz pronta.
+
+Num computador fraco, a voz pronta leva de 2 a 6 minutos, e a clonada, de 4 a 12. Estas medidas são de máquinas virtuais do GitHub, com o processador e a memória limitados pelo sistema, tudo instalado do zero:
+
+| Computador | Voz | Preparar, só na primeira vez | Vídeo de 4 minutos, 5 critérios | Vídeo de 6 minutos, 14 critérios |
+|---|---|---|---|---|
+| Linux, 2 threads, 4 GB | pronta | 0:13 | 2:01 | 2:47 |
+| Windows, 2 threads, 3 GB livres | pronta | 0:35 | 2:33 | 3:47 |
+| Linux, 1 thread, 2 GB | pronta | 0:19 | 2:41 | 3:54 |
+| Linux, 1 thread a 50%, 4 GB | pronta | 0:36 | 5:23 | 8:27 |
+| Linux, 2 threads, 4 GB | clonada, Pocket TTS | 1:01 | 3:45 | 7:00 |
+| Linux, 2 threads, 8 GB | clonada, Pocket TTS | 1:27 | 7:41 | 12:17 |
+| Windows, 2 threads, 2 GB livres | clonada, Pocket TTS | 3:34 | 8:47 | 11:45 |
+| Windows, 2 threads, 3 GB livres | clonada, Pocket TTS | 3:27 | 9:34 | 14:39 |
+| Linux, 1 thread, 2 GB | clonada, Pocket TTS | 1:41 | 9:39 | 16:08 |
+| Linux, 2 threads a 50%, 4 GB | clonada, Pocket TTS | 1:11 | 11:05 | 19:19 |
+
+O GitHub sorteia o modelo do processador: a máquina de 4 GB recebeu um bem mais novo que a de 8 GB. O tempo de preparar depende da internet, que lá é mais rápida que a de uma casa: são cerca de 400 MB com voz pronta e mais 1,9 GB com a clonada.
 
 A fala e a gravação rodam ao mesmo tempo, com vários critérios em paralelo e em prioridade baixa. A quantidade de processos simultâneos sai do número de núcleos e da memória livre naquele momento, com no máximo quatro navegadores e duas montagens. As duas etapas foram dimensionadas para ocupar até dois terços dos núcleos. Quando a gravação e a voz clonada não cabem juntas na memória livre, a voz espera a gravação. Depois de uma correção, só o que mudou é refeito.
 

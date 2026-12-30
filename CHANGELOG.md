@@ -17,6 +17,17 @@ Reescrita a partir de um vídeo real de 12 minutos que saiu com defeito. A fala 
 
 Com 24 threads e voz pronta, o pico de memória caiu de 5,3 para 2,3 GB, e o MP4, de 21,6 para 12 MB.
 
+A mesma comparação em máquinas virtuais do GitHub:
+
+| Computador | Voz | 4.0.0 | 5.0.0 |
+|---|---|---|---|
+| Windows, 4 threads, 16 GB | pronta | 1:55 | 1:20 |
+| Linux, 4 threads, 16 GB | pronta | 2:26 | 1:39 |
+| Windows, 4 threads, 16 GB | clonada, sem placa de vídeo | 3:46 | 2:31 |
+| Linux, 4 threads, 16 GB | clonada, sem placa de vídeo | 6:33 | 4:10 |
+
+**Computador fraco também serve.** Com 1 ou 2 threads e de 2 a 4 GB de memória, o vídeo de 5 critérios leva de 2 a 6 minutos com voz pronta e de 4 a 12 com voz clonada. O pior caso medido foi um vídeo de 14 critérios com voz clonada, num processador com a força de um núcleo: 19:19. A tabela completa está no [README](README.md#tempo-e-uso-do-computador).
+
 **O que o vídeo garante**
 
 - **A frase é conferida contra a tela.** Cada número, nome, quantidade e texto entre aspas precisa estar escrito na tela gravada durante aquele passo. Se não estiver, a geração para e diz qual frase corrigir.
@@ -30,7 +41,8 @@ Com 24 threads e voz pronta, o pico de memória caiu de 5,3 para 2,3 GB, e o MP4
 
 - **Fala sem travar.** Cada frase é gerada inteira, e o vídeo não passa de 2 segundos sem fala.
 - **Números por extenso para qualquer voz.** Valores em real, dólar e euro, negativos, datas, horas, prazos, parcelas ("3/12"), versões, medidas, CPF, códigos, e-mails e endereços chegam prontos à voz, com a concordância certa ("duas empresas"). Na voz clonada, um número diferente do roteiro reprova a fala, e um número dito com uma pausa no meio também: a pausa é medida no som, porque a transcrição escreve "468" mesmo quando a voz para no meio dele.
-- **Voz clonada sem placa de vídeo.** O motor leve engolia ou trocava a primeira palavra, e 15 de 40 frases precisavam ser refeitas. Agora cada frase continua outra já falada e conferida, e são 3 de 40. As frases são geradas duas ou três por vez, enquanto o Whisper confere as anteriores. Preparar uma voz pedia 5 GB de memória e agora pede 1 GB.
+- **Queda do serviço de voz não para o vídeo.** As vozes prontas vêm de um serviço gratuito, que às vezes demora 17 segundos ou derruba a conexão. A skill pede a frase de novo depois de 6 segundos de silêncio e insiste por cerca de um minuto. Se o serviço não voltar, a mensagem diz isso, e a próxima tentativa pede só as frases que faltam.
+- **Voz clonada sem placa de vídeo.** O motor leve engolia ou trocava a primeira palavra, e 15 de 40 frases precisavam ser refeitas. Agora cada frase continua outra já falada e conferida, e são 3 de 40. As frases são geradas até três por vez, conforme o computador, enquanto o Whisper confere as anteriores. O Whisper abre com 1,1 GB no lugar de 1,9 GB, com as mesmas palavras e os mesmos tempos. Preparar uma voz pedia 5 GB de memória e agora pede 1 GB.
 - **Voz clonada em computador com Python 3.15.** Os pacotes da voz ainda não existem para essa versão, e a instalação falhava com um erro de compilação. Agora a skill usa outro Python do computador, da 3.10 à 3.14. Se não houver, diz em segundos o que instalar.
 - **Ritmo de apresentação.** A voz clonada que fala depressa demais é desacelerada, sem mudar o tom.
 - **Página de voz refeita.** Ela ouve, escolhe, grava, remove e mostra o que está acontecendo durante a preparação.
@@ -45,6 +57,10 @@ Com 24 threads e voz pronta, o pico de memória caiu de 5,3 para 2,3 GB, e o MP4
 - **Rede de empresa:** proxy, certificado próprio, espelhos internos e uso do Edge ou do Chrome quando o download do navegador é bloqueado.
 - **Montagem mais leve.** O FFmpeg abria uma tarefa por núcleo para cada filtro e cada entrada. Com o limite, montar dois capítulos ao mesmo tempo passou de 88 para 52 segundos de processador e ficou 13% mais rápido.
 - **Memória dividida.** A gravação deixa livre a memória que a voz clonada vai usar e abre menos navegadores. Se as duas não couberem juntas, a voz espera a gravação.
+- **Pasta com qualquer nome.** O caminho do projeto e o nome do usuário podem ter acento, espaço, `&`, `#` (como em `C#`) e `%`. Os testes rodam dentro de uma pasta com todos eles.
+- **`https://localhost` abre direto.** O certificado de desenvolvimento do ASP.NET Core ou do Vite é aceito quando o endereço é do próprio computador. Nos outros endereços a conferência continua.
+- **Vídeo anterior aberto no player.** O vídeo novo é montado à parte, conferido e só então toma o lugar do antigo. Se o antigo está aberto, a mensagem diz qual arquivo fechar.
+- **Seis sistemas testados.** Windows, Linux e macOS, cada um com processador x64 e ARM, passam nos mesmos testes, com os vídeos gerados do zero.
 - **Dados mudados por uma geração anterior.** Quando um critério falha porque já rodou antes e mudou o sistema, a mensagem diz isso e pede para desfazer a mudança no roteiro.
 - **Servidor do Vite livre depois do vídeo.** A skill apagava e recriava pastas dentro do projeto. No Windows, isso deixava o servidor de desenvolvimento do Vite em laço, com dois núcleos ocupados até alguém o reiniciar. Agora as pastas são esvaziadas, e o servidor volta a ficar parado.
 - **Erro da skill separado de erro do roteiro.** Uma falha interna é repetida uma vez, sozinha, e a mensagem diz que o roteiro não é a causa.
