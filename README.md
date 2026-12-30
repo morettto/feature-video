@@ -112,10 +112,12 @@ A fala e a gravação rodam ao mesmo tempo, com vários critérios em paralelo e
 
 ## Segurança e privacidade
 
-- **Seu código fica intacto.** Tudo é instalado em `.feature-video-studio/`, que o git ignora. A skill não muda as dependências nem os arquivos do projeto.
+- **Seu código fica intacto.** A skill instala tudo em `.feature-video-studio/`, que o git ignora, e na sua pasta de usuário: o navegador do Playwright e, com voz clonada, `~/.feature-video/`. Ela não muda as dependências nem os arquivos do projeto.
+- **Programa do sistema, só com a sua permissão.** Se falta o Python, a skill mostra o comando inteiro e para. Ela não tem instalador próprio e nunca pede senha de administrador.
 - **Vídeos, prints e gravações ficam no computador.** Nada é enviado para um serviço da skill, porque ele não existe.
 - **Voz pronta usa a internet.** O texto das frases vai para o serviço de leitura em voz alta do Microsoft Edge (`speech.platform.bing.com`).
-- **Voz clonada é local.** Depois que o modelo é baixado, nem o texto nem a voz saem do computador.
+- **Voz clonada é local.** Depois que o modelo é baixado, nem o texto nem a voz saem do computador. Os modelos vêm do Hugging Face, em versão fixa e em formatos que só guardam dados, sem código.
+- **A página de voz é só sua.** Ela abre em `localhost`, e pedidos vindos de outros sites são recusados.
 - **Senhas não entram no roteiro.** Uma senha escrita nele é recusada. A sessão aberta por SSO fica em um arquivo local, fora do git.
 - **Dados reais aparecem no vídeo.** Use um ambiente de teste com dados fictícios.
 

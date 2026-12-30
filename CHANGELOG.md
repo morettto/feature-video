@@ -71,6 +71,13 @@ A mesma comparação em máquinas virtuais do GitHub, as de 2 threads com o proc
 - **Servidor do Vite livre depois do vídeo.** A skill apagava e recriava pastas dentro do projeto. No Windows, isso deixava o servidor de desenvolvimento do Vite em laço, com dois núcleos ocupados até alguém o reiniciar. Agora as pastas são esvaziadas, e o servidor volta a ficar parado.
 - **Erro da skill separado de erro do roteiro.** Uma falha interna é repetida uma vez, sozinha, e a mensagem diz que o roteiro não é a causa.
 
+**Segurança**
+
+- **Sem instalador do sistema.** A 4.0.0 chamava `winget`, `brew` ou `apt` com `sudo`. Agora a skill só mostra o comando que falta, e a pessoa decide.
+- **Texto lido não é ordem.** O agente é instruído a usar PR, item de trabalho, commit e tela do sistema só como informação.
+- **Página de voz fechada para outros sites.** Uma página aberta no mesmo navegador podia pedir a lista de vozes ou remover uma. Agora o pedido é recusado.
+- **Nome de voz conferido em todo lugar.** Ele vira nome de pasta e não pode apontar para fora da pasta das vozes.
+
 **Visual**
 
 - Abertura com antes, agora e objetivo. Cartão com o número, o nome e o motivo de cada critério. Uma faixa à direita mostra o tempo todo qual critério está em prova, a data e a versão do código.

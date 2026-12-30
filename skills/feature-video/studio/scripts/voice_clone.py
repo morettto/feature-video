@@ -550,6 +550,8 @@ def hear(takes: Iterable[tuple[Any, Any]]) -> Iterator[tuple[Any, Any, list[Any]
 # --------------------------------------------------------------------------- #
 
 def voice_dir(name: str) -> Path:
+    if not NAME_RE.match(name):  # vira nome de pasta: "../x" sairia da pasta das vozes
+        fail("nome de voz inválido: use letras minúsculas, números, - ou _ (ex.: joao)")
     return VOICES_DIR / name
 
 
@@ -696,8 +698,7 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
     import numpy as np
     import soundfile as sf
 
-    if not NAME_RE.match(name):
-        fail("nome inválido: use letras minúsculas, números, - ou _ (ex.: maria)")
+    d = voice_dir(name)
     if not consent.strip():
         fail("falta o consentimento: a voz precisa ser sua ou de alguém que autorizou o uso.")
     if not ready():
@@ -709,7 +710,6 @@ def cmd_create(name: str, audio_paths: list[str], consent: str, source: str) -> 
     s0, s1 = speech_bounds(full, SR)
     if s1 - s0 < MIN_REF_SEC:
         fail(f"só há {s1 - s0:.1f}s de fala; grave de 15 a 30 segundos falando normalmente.")
-    d = voice_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     for old in d.iterdir():
         if old.name != "profile.json" and old.suffix in {".npy", ".npz", ".pt", ".safetensors", ".mp3", ".txt"} or old.name == "prompt.wav":
@@ -855,17 +855,6 @@ def cmd_speak(name: str, jobs_file: str) -> int:
     return 0
 
 
-def cmd_remove(name: str) -> int:
-    import shutil
-
-    d = voice_dir(name)
-    if not d.is_dir():
-        fail(f"a voz '{name}' não existe")
-    shutil.rmtree(d)
-    log(f"voz '{name}' removida")
-    return 0
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="Voz clonada local (OmniVoice / Pocket TTS) do /feature-video")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -879,8 +868,6 @@ def main() -> None:
     k = sub.add_parser("speak")
     k.add_argument("--name", required=True)
     k.add_argument("--jobs", required=True)
-    r = sub.add_parser("remove")
-    r.add_argument("--name", required=True)
     a = ap.parse_args()
     if a.cmd != "fetch":
         offline()
@@ -889,7 +876,6 @@ def main() -> None:
         "fetch": cmd_fetch,
         "create": lambda: cmd_create(a.name, a.audio, a.consent, a.source),
         "speak": lambda: cmd_speak(a.name, a.jobs),
-        "remove": lambda: cmd_remove(a.name),
     }
     leave(handlers[a.cmd]())
 

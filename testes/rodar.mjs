@@ -19,6 +19,7 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,11 +106,32 @@ function withoutGit() {
   return same && changed ? 0 : 1;
 }
 
+/** A página de voz só atende a ela mesma: outro site aberto no navegador, ou um domínio apontado para este computador, não lê nem muda a voz. */
+async function voicePageIsPrivate() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "fv-voz-"));
+  const cli = spawn(process.execPath, [CLI, "voice", "--no-open", "--project", path.join(HERE, "app-clinica")], { env: { ...process.env, FV_HOME: home }, windowsHide: true });
+  const port = await new Promise((done) => {
+    let log = "";
+    cli.stdout.on("data", (d) => /VOICE_URL: \S+:(\d+)/.test((log += d)) && done(/VOICE_URL: \S+:(\d+)/.exec(log)[1]));
+    cli.on("close", () => done(0));
+  });
+  const ask = (method, to, headers) =>
+    new Promise((done) => http.request({ host: "127.0.0.1", port, path: to, method, headers }, (r) => (r.resume(), done(r.statusCode))).on("error", () => done(0)).end());
+  const host = `localhost:${port}`;
+  const got = [await ask("GET", "/state", { host }), await ask("GET", "/state", { host: `outro.example:${port}` }), await ask("POST", "/remove", { host, origin: "https://outro.example" })];
+  const code = await new Promise((done) => (cli.on("close", done), ask("POST", "/done", { host, origin: `http://${host}` })));
+  fs.rmSync(home, { recursive: true, force: true });
+  const ok = String([...got, code]) === "200,403,403,0";
+  console.log(`${ok ? "ok    " : "FALHOU"}  página de voz: atende a própria página e recusa as outras (${[...got, code].join(", ")})`);
+  return ok ? 0 : 1;
+}
+
 const tests = {
   unidade: async () => {
     const dir = studio("tipos");
     const codes = await Promise.all([
       withoutGit(),
+      voicePageIsPrivate(),
       tsx("unidade"),
       run(python, [path.join(SKILL, "studio", "scripts", "speech_text.py")], { env: { PYTHONUTF8: "1" } }),
       run(python, [path.join(HERE, "voz-instavel.py")], { env: { PYTHONUTF8: "1" } }),

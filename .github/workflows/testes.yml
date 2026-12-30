@@ -42,7 +42,7 @@ jobs:
         run: |
           node $FV voice use antonio
           for app in app-clinica app-casos; do
-            node $FV setup --project testes/$app || { node $FV install-system chromium-deps --project testes/$app && node $FV setup --project testes/$app; }
+            node $FV setup --project testes/$app || { node testes/$app/.feature-video-studio/node_modules/playwright/cli.js install-deps chromium && node $FV setup --project testes/$app; }
           done
       # cada grupo roda mesmo se o anterior falhar: uma execução mostra tudo que há para corrigir
       - run: node testes/rodar.mjs unidade

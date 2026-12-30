@@ -9,7 +9,7 @@
  *   node fv.mjs run login          abre o navegador para a pessoa entrar no sistema (SSO, segundo fator) e guarda a sessão
  *   node fv.mjs run <tts|record|sync|render|evidence|clean>    uma etapa só (record sempre regrava)
  *   node fv.mjs voice [...]        voz dos vídeos: escolher, gravar a própria, trocar
- *   node fv.mjs doctor | setup | info | install-system <python|chromium-deps> | demo <pasta>
+ *   node fv.mjs doctor | setup | info | demo <pasta>
  *
  * Opções: --project <pasta> (padrão: raiz git do diretório atual), --json
  * Variáveis: FV_BROWSER_CHANNEL (msedge ou chrome, em vez do Chromium baixado), FV_CHROMIUM_EXECUTABLE, FV_FFMPEG,
@@ -372,7 +372,7 @@ function collectChecks(ctx, { quick = false } = {}) {
   if (edge) {
     add("python", true, "Python + edge-tts", `edge-tts ${edge} (${runner.mode})`);
   } else if (!sysPy) {
-    add("python", false, "Python 3.9+", "não encontrado", "system", "node <FV> install-system python");
+    add("python", false, "Python 3.9+", "não encontrado", "system", systemCommand(ctx, "python"));
   } else {
     add("python", false, "Python + edge-tts", `Python ${sysPy.version} ok, edge-tts ainda não instalado`);
   }
@@ -382,7 +382,7 @@ function collectChecks(ctx, { quick = false } = {}) {
   if (hasModules && !quick) {
     const t = chromiumLaunchTest(ctx);
     if (t.ok) add("chromium", true, "Chromium (Playwright)", t.version);
-    else if (t.missingLibs && process.platform === "linux") add("chromium", false, "Chromium (Playwright)", "faltam bibliotecas do Linux", "system", "node <FV> install-system chromium-deps");
+    else if (t.missingLibs && process.platform === "linux") add("chromium", false, "Chromium (Playwright)", "faltam bibliotecas do Linux", "system", systemCommand(ctx, "chromium-deps"));
     else add("chromium", false, "Chromium (Playwright)", t.error || "não instalado");
   } else if (!hasModules) {
     add("chromium", false, "Chromium (Playwright)", "depois das dependências npm");
@@ -435,7 +435,7 @@ function printDoctor(ctx, checks, status) {
       : status === "NEEDS_SYSTEM"
         ? sys[0] === "ffmpeg"
           ? "pedir permissão ao usuário e instalar o FFmpeg do sistema"
-          : `pedir permissão ao usuário e rodar: node ${fv} install-system ${sys.includes("python") ? "python" : "chromium-deps"}`
+          : `pedir permissão ao usuário e rodar: ${systemCommand(ctx, sys.includes("python") ? "python" : "chromium-deps")}`
         : `node ${fv} setup`;
   out(`STATUS: ${status}`);
   out(`NEXT: ${next}`);
@@ -631,56 +631,24 @@ async function setup(ctx, opts) {
 }
 
 /* ------------------------------------------------------------------ */
-/* install-system                                                      */
+/* programas do sistema                                                */
 /* ------------------------------------------------------------------ */
 
-function linuxPkgManager() {
-  for (const pm of ["apt-get", "dnf", "yum", "pacman", "zypper", "apk"]) if (sh("sh", ["-c", `command -v ${pm}`]).status === 0) return pm;
-  return null;
-}
-
-function installSystem(ctx, what) {
-  let cmd = null;
-  if (what === "python") {
-    if (IS_WIN) cmd = "winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements";
-    else if (process.platform === "darwin") cmd = "brew install python@3.12";
-    else {
-      const pm = linuxPkgManager();
-      cmd =
-        pm === "apt-get"
-          ? "sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-pip"
-          : pm === "dnf" || pm === "yum"
-            ? `sudo ${pm} install -y python3 python3-pip`
-            : pm === "pacman"
-              ? "sudo pacman -S --noconfirm python python-pip"
-              : pm === "zypper"
-                ? "sudo zypper install -y python3 python3-pip"
-                : pm === "apk"
-                  ? "sudo apk add python3 py3-pip"
-                  : null;
-    }
-  } else if (what === "chromium-deps") {
-    if (process.platform !== "linux") {
-      out("chromium-deps só é necessário no Linux.");
-      return 0;
-    }
-    const cli = path.join(ctx.studioDir, "node_modules", "playwright", "cli.js");
-    cmd = `${quote(process.execPath)} ${quote(cli)} install-deps chromium`;
-  } else {
-    out("Uso: node fv.mjs install-system <python|chromium-deps>");
-    return 1;
-  }
-  if (!cmd) {
-    out("Não reconheci o gerenciador de pacotes. Instale o Python 3.9+ (com venv e pip) manualmente.");
-    return 1;
-  }
-  out(`Executando: ${cmd}`);
-  if (!IS_WIN && /\bsudo\b/.test(cmd) && process.getuid?.() !== 0 && !process.stdin.isTTY) {
-    out("(este comando usa sudo e pode pedir senha: se o agente não tiver terminal interativo, peça ao usuário para rodá-lo)");
-  }
-  const code = live(cmd, [], { shell: true, cwd: ctx.projectRoot });
-  out(code === 0 ? "\nInstalado. Agora rode o setup de novo." : `\nO comando terminou com código ${code}.`);
-  return code;
+/** O comando que instala o que falta. A skill só o mostra: instalar programa no computador é decisão da pessoa, vendo o comando inteiro. */
+function systemCommand(ctx, what) {
+  if (what === "chromium-deps") return `${quote(process.execPath)} ${quote(path.join(ctx.studioDir, "node_modules", "playwright", "cli.js"))} install-deps chromium`;
+  if (IS_WIN) return "winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements";
+  if (process.platform === "darwin") return "brew install python@3.12";
+  const byManager = {
+    "apt-get": "sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-pip",
+    dnf: "sudo dnf install -y python3 python3-pip",
+    yum: "sudo yum install -y python3 python3-pip",
+    pacman: "sudo pacman -S --noconfirm python python-pip",
+    zypper: "sudo zypper install -y python3 python3-pip",
+    apk: "sudo apk add python3 py3-pip",
+  };
+  const pm = Object.keys(byManager).find((n) => sh("sh", ["-c", `command -v ${n}`]).status === 0);
+  return byManager[pm] ?? "instalar o Python 3.9 ou mais novo, com venv e pip";
 }
 
 /* ------------------------------------------------------------------ */
@@ -1151,7 +1119,7 @@ function voiceSetup(ctx) {
   }
   const sys = findSystemPython();
   if (!sys || sys.minor < 10) {
-    out(`!! a voz precisa do Python 3.10+. Peça permissão ao usuário e rode: node ${fvRef(ctx)} install-system python`);
+    out(`!! a voz precisa do Python 3.10+. Peça permissão ao usuário e rode: ${systemCommand(ctx, "python")}`);
     return 3;
   }
   const hw = pickVoiceEngine();
@@ -1165,7 +1133,7 @@ function voiceSetup(ctx) {
     if (exists(VOICE_VENV)) fs.rmSync(VOICE_VENV, { recursive: true, force: true });
     const r = sh(sys.cmd, [...sys.args, "-m", "venv", VOICE_VENV]);
     if (r.status !== 0 || !exists(voicePython())) {
-      out(`!! não consegui criar o ambiente (${firstLine(r.stderr || r.stdout)}).${process.platform === "linux" ? " Falta o python3-venv: rode install-system python." : ""}`);
+      out(`!! não consegui criar o ambiente (${firstLine(r.stderr || r.stdout)}).${process.platform === "linux" ? ` Falta o python3-venv. Peça permissão ao usuário e rode: ${systemCommand(ctx, "python")}` : ""}`);
       return 3;
     }
   }
@@ -1173,7 +1141,7 @@ function voiceSetup(ctx) {
   const has = (mods) => sh(voicePython(), ["-c", `import ${mods}`], { env: voiceEnv() }).status === 0;
   const fail = () => {
     if (sys.minor > LAST_PYTHON) {
-      const fix = process.platform === "linux" ? `instalar também o Python 3.${LAST_PYTHON}, que fica ao lado do atual` : `rodar: node ${fvRef(ctx)} install-system python`;
+      const fix = process.platform === "linux" ? `instalar também o Python 3.${LAST_PYTHON}, que fica ao lado do atual` : `rodar: ${systemCommand(ctx, "python")}`;
       out(`!! o Python ${sys.version} é novo demais para os pacotes da voz. Peça permissão ao usuário para ${fix}. Depois, rode \`voice setup\` de novo.`);
       return 3;
     }
@@ -1378,6 +1346,10 @@ async function voiceStudio(ctx, opts = {}) {
         res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
         res.end(JSON.stringify(data));
       };
+      // outro site aberto no navegador não pode usar esta página, nem com um domínio próprio apontado para cá
+      const here = req.headers.host ?? "";
+      const mine = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(here) && [undefined, `http://${here}`].includes(req.headers.origin);
+      if (!mine) return json(403, { ok: false, error: "pedido de outra página" });
       try {
         if (req.method === "GET" && url.pathname === "/") {
           res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -1622,8 +1594,6 @@ async function main() {
     case "install":
     case "update":
       return setup(ctx, opts);
-    case "install-system":
-      return installSystem(ctx, rest[0]);
     case "run":
       return runRepaired(ctx, [rest[0], ...rest.slice(1), ...opts.passthrough], opts);
     case "demo": {
