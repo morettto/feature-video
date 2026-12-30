@@ -10,7 +10,7 @@ Gratuito e local, com voz pronta ou com a sua voz.
 
 </div>
 
-> English: an agent skill that turns acceptance criteria into a narrated Full HD evidence video in Brazilian Portuguese. It drives your running app in a real browser, reads each criterion aloud, and refuses to render a sentence whose numbers, names or quotes are not on screen at that moment. Free, runs on your computer (Windows, Linux, macOS), with ready-made voices or your own cloned voice.
+> English: an agent skill that turns acceptance criteria into a narrated Full HD evidence video narrated in Brazilian Portuguese, for apps in Portuguese or English. It drives your running app in a real browser, reads each criterion aloud, and refuses to render a sentence whose numbers, names or quotes are not on screen at that moment. Free, runs on your computer (Windows, Linux, macOS), with ready-made voices or your own cloned voice.
 
 ## O que você recebe
 
