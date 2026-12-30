@@ -378,7 +378,7 @@ function collectChecks(ctx, { quick = false } = {}) {
   }
   const media = resolveMedia(ctx.studioDir);
   // com o Python pronto e sem FFmpeg, este sistema não tem o binário pronto do pacote: só instalando no sistema
-  add("ffmpeg", !!media, "FFmpeg", media ? `${media.source}, montagem testada` : "faltando ou incompleto (sem x264 ou filtros)", media ? "ok" : edge && loadState(ctx).ffmpegTried ? "system" : "setup", "instale o FFmpeg do sistema (ex.: apk add ffmpeg, pkg install ffmpeg)");
+  add("ffmpeg", !!media, "FFmpeg", media ? `${media.source}, montagem testada` : edge ? "faltando ou incompleto (sem x264 ou filtros)" : "vem junto com o edge-tts, assim que houver Python", media ? "ok" : edge && loadState(ctx).ffmpegTried ? "system" : "setup", edge ? "instale o FFmpeg do sistema (ex.: apk add ffmpeg, pkg install ffmpeg)" : "");
   if (hasModules && !quick) {
     const t = chromiumLaunchTest(ctx);
     if (t.ok) add("chromium", true, "Chromium (Playwright)", t.version);
